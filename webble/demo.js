@@ -79,12 +79,15 @@
   }
 
   // ------------------------------------------------------------ simulated module (answers the page's /api calls)
-  const INFO = { version: "1.13", line: "idle", wifi: "ap", ip: "", host: "akkuscan-demo.local", ssid: "", ap: "Akkuscan-Demo", ap_ip: "192.168.4.1",
+  const INFO = { version: "1.15", line: "idle", wifi: "ap", ip: "", host: "akkuscan-demo.local", ssid: "", ap: "Akkuscan-Demo", ap_ip: "192.168.4.1",
     rssi: 0, mac: "02:00:00:DE:40:01", uptime_s: 0, heap_kb: 180, psram_kb: 8000, min_heap_kb: 170, reset_reason: "Einschalten", build: "demo",
     led_pin: 48, led_brightness: 40, unlocked: true, unlock_s: 120, setup_client: false, reading: false, auth: false, storage: "FAT",
-    ble: "Akkuscan-Demo", ble_connected: true, cloud: false, sleep_min: 30 };
+    ble: "Akkuscan-Demo", ble_connected: true, cloud: false, sleep_min: 30, autoscan: true };
   const t0 = now();
-  let next = 0, read = null, last = null, hid = 0;
+  let next = 0, read = null, last = null, hid = 0, sid = 0, autoAt = null, doneAt = 0;
+  const bootTag = Math.floor(Math.random() * 0xffffff).toString(16);     // like the module: ids unique per start
+  const sidNow = () => bootTag + "-" + sid;
+  const autoMs = () => autoAt ? Math.max(0, autoAt - Date.now()) : 0;
   const HIST = [];
   const meta = (s, loc, comment, ts) => ({ synced: false, cloud: false, id: ++hid, ts, ts_src: "app", boot: 1, up: 0, eserial: s.eserial,
     model: s.model, health: s.health, note: "", loc: loc || "", comment: comment || "" });
@@ -94,14 +97,20 @@
   const CLOUD = { configured: false };
   function api(method, path, body) {
     const a = qs(body);
-    const finish = () => { if (read && Date.now() - read.at >= 3200 && !read.done) {
-      read.done = true; const ts = +a.t || now(), s = scanOf(read.b, ts); const m = meta(s, read.loc, read.comment, ts);
-      HIST.push({ meta: m, scan: s }); last = Object.assign({}, s, { history_id: m.id }); } };
+    // the demo module was "just put on a battery": 4-second countdown, then it reads by itself (like the real one)
+    if (autoAt === null) autoAt = Date.now() + 4000;
+    const finish = () => {
+      if (autoAt && Date.now() >= autoAt && !(read && !read.done)) { autoAt = 0; read = { at: Date.now(), b: B[next++ % B.length], loc: "", comment: "", done: false, auto: true }; }
+      if (read && Date.now() - read.at >= 3200 && !read.done) {
+        read.done = true; doneAt = Date.now(); sid++; const ts = +a.t || now(), s = scanOf(read.b, ts); const m = meta(s, read.loc, read.comment, ts);
+        HIST.push({ meta: m, scan: s }); last = Object.assign({}, s, { history_id: m.id, scan_id: sidNow() }, read.auto ? { auto: true } : {}); } };
     switch (path.split("?")[0]) {
-      case "/api/info": finish(); return [200, Object.assign({}, INFO, { uptime_s: now() - t0, reading: !!(read && !read.done), cloud: CLOUD.configured })];
-      case "/api/read": read = { at: Date.now(), b: B[next++ % B.length], loc: a.loc, comment: a.comment, done: false }; return [200, { ok: true, started: true }];
+      case "/api/info": finish(); return [200, Object.assign({}, INFO, { uptime_s: now() - t0, reading: !!(read && !read.done), cloud: CLOUD.configured,
+        auto_ms: autoMs(), scan_id: sidNow() })];
+      case "/api/read": finish(); if (read && !read.done) return [200, { ok: true, started: false }];
+        autoAt = 0; read = { at: Date.now(), b: B[next++ % B.length], loc: a.loc, comment: a.comment, done: false }; return [200, { ok: true, started: true }];
       case "/api/status": { finish(); const p = read ? Math.min(100, Math.round((Date.now() - read.at) / 32)) : 100;
-        return [200, { reading: !!(read && !read.done), progress: p, done_ms_ago: 0 }]; }
+        return [200, { reading: !!(read && !read.done), progress: p, done_ms_ago: doneAt ? Date.now() - doneAt : 0, auto_ms: autoMs(), scan_id: sidNow() }]; }
       case "/api/last": finish(); return [200, last || {}];
       case "/api/history": { const q = qs(path.split("?")[1]); let items = HIST.map(h => h.meta).slice().reverse();
         if (q.filter == "new") items = items.filter(m => !m.synced);
@@ -109,7 +118,7 @@
       case "/api/history/stats": return [200, stats()];
       case "/api/history/item": { const id = +qs(path.split("?")[1]).id, h = HIST.find(x => x.meta.id == id); return h ? [200, h] : [404, { ok: false, error: "nicht gefunden" }]; }
       case "/api/history/delete": case "/api/history/clear": HIST.splice(0, HIST.length); return [200, { ok: true }];
-      case "/api/log": return [200, { boot: 1, total: 3, lines: ["B1 +0.0s SYS Demo-Modul gestartet, Firmware 1.13", "B1 +0.2s BLE verbunden", "B1 +0.4s SYS Demo: Beispieldaten, kein echter Akku"] }];
+      case "/api/log": return [200, { boot: 1, total: 3, lines: ["B1 +0.0s SYS Demo-Modul gestartet, Firmware 1.13", "B1 +0.2s BLE verbunden", "B1 +0.4s SYS Demo: Beispieldaten, kein echter Akku", "B1 +0.5s SYS Automatisches Auslesen in 4 s"] }];
       case "/api/wifi":
         if (method == "POST") return [400, { ok: false, error: "In der Demo nicht möglich" }];
         return [200, { state: "ap", ssid: "", ip: "", host: INFO.host, rssi: 0, ap: INFO.ap, ap_closes_in: 0, error: "", allowed: true }];

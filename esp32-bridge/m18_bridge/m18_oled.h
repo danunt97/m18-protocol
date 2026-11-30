@@ -1,7 +1,7 @@
 // OLED status display of the M18 bridge (0.96" SSD1306, 128x64, I2C) - drawing part.
 //
 // Pure C++ without Arduino: a 1-bit frame buffer in the SSD1306 page layout, a 5x7 font
-// (ASCII plus ä ö ü Ä Ö Ü ß °), a parser that takes the few values the display needs from
+// (ASCII plus ä ö ü Ä Ö Ü ß ° …), proportional Barlow fonts (m18_oled_fonts.h), a parser that takes the few values the display needs from
 // a SCAN result, and the screen layout. The sketch fills an OledView, calls render() and
 // sends the changed pages over I2C. The PC test (test/sim_bridge.cpp) uses the same code.
 
@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#include "m18_oled_fonts.h"
 
 namespace m18 {
 
@@ -43,7 +45,7 @@ static const uint8_t OLED_FONT[][5] = {
   // extras (index 95..)
   {0x20,0x55,0x54,0x55,0x78}, {0x38,0x45,0x44,0x45,0x38}, {0x3C,0x41,0x40,0x21,0x7C},                              // ä ö ü
   {0x7C,0x13,0x12,0x13,0x7C}, {0x3C,0x43,0x42,0x43,0x3C}, {0x3C,0x41,0x40,0x41,0x3C},                              // Ä Ö Ü
-  {0x7E,0x01,0x49,0x4E,0x30}, {0x00,0x06,0x09,0x09,0x06},                                                          // ß °
+  {0x7E,0x01,0x49,0x4E,0x30}, {0x00,0x06,0x09,0x09,0x06}, {0x40,0x00,0x40,0x00,0x40},                              // ß ° …
 };
 
 // Next character of a UTF-8 string as a font index; advances *s. Unknown characters -> '?'.
@@ -64,7 +66,7 @@ inline int oledGlyph(const char*& s) {
     unsigned char d = (unsigned char)s[0], e = (unsigned char)s[1];
     s += 2;
     if (d == 0x80 && (e == 0x93 || e == 0x94)) return '-' - 0x20;
-    if (d == 0x80 && e == 0xA6) return '.' - 0x20;
+    if (d == 0x80 && e == 0xA6) return 103;
     return '?' - 0x20;
   }
   while ((*s & 0xC0) == 0x80) s++;                          // skip the rest of another sequence
@@ -116,6 +118,128 @@ class OledCanvas {
   }
   void textCenter(int y, const char* s, int scale = 1) { text((W - textWidth(s, scale)) / 2, y, s, scale); }
   void textRight(int y, const char* s, int scale = 1) { text(W - textWidth(s, scale), y, s, scale); }
+
+  // ---- the 5x7 font with proportional spacing ("small" text): narrow glyphs take less room
+  static int span(int i, int& a) {
+    const uint8_t* g = OLED_FONT[i];
+    a = 0;
+    int b = 4;
+    while (a < 5 && !g[a]) a++;
+    while (b > a && !g[b]) b--;
+    return a > 4 ? 0 : b - a + 1;                            // 0 = empty (space)
+  }
+  static int textWidthS(const char* s) {
+    int w = 0;
+    while (*s) { int a, n = span(oledGlyph(s), a); w += n ? n + 1 : 3; }
+    return w > 0 ? w - 1 : 0;
+  }
+  int textS(int x, int y, const char* s, bool on = true) {
+    while (*s) {
+      int i = oledGlyph(s), a, n = span(i, a);
+      if (!n) { x += 3; continue; }
+      for (int c = 0; c < n; c++)
+        for (int r = 0; r < 7; r++)
+          if (OLED_FONT[i][a + c] >> r & 1) pixel(x + c, y + r, on);
+      x += n + 1;
+    }
+    return x;
+  }
+  int textCenterS(int cx, int y, const char* s, bool on = true) { return textS(cx - textWidthS(s) / 2, y, s, on); }
+  int textRightS(int right, int y, const char* s, bool on = true) { return textS(right - textWidthS(s), y, s, on); }
+
+  // ---- proportional fonts (m18_oled_fonts.h); y = top of the font's line box
+  static const OledGlyphInfo& glyph(const OledFont& f, const char*& s) {
+    int i = oledGlyph(s);
+    if (i >= f.count || (!f.glyphs[i].adv && i)) i = '?' - 0x20 < f.count && f.glyphs['?' - 0x20].adv ? '?' - 0x20 : 0;
+    return f.glyphs[i];
+  }
+  static int textWidth(const OledFont& f, const char* s) {
+    int w = 0, end = 0;
+    while (*s) { const OledGlyphInfo& g = glyph(f, s); end = w + g.xo + g.w; w += g.adv; }
+    return end > 0 ? end : w;
+  }
+  int text(const OledFont& f, int x, int y, const char* s, bool on = true) {
+    const int nb = (f.h + 7) / 8;
+    while (*s) {
+      const OledGlyphInfo& g = glyph(f, s);
+      const uint8_t* d = f.data + g.off;
+      for (int c = 0; c < g.w; c++, d += nb)
+        for (int r = 0; r < f.h; r++)
+          if (d[r >> 3] >> (r & 7) & 1) pixel(x + g.xo + c, y + r, on);
+      x += g.adv;
+    }
+    return x;
+  }
+  int textCenter(const OledFont& f, int cx, int y, const char* s, bool on = true) {
+    return text(f, cx - textWidth(f, s) / 2, y, s, on);
+  }
+  int textRight(const OledFont& f, int right, int y, const char* s, bool on = true) {
+    return text(f, right - textWidth(f, s), y, s, on);
+  }
+
+  // ---- shapes
+  // Pixel-art corner insets for radius 1..4 (row 0 = outermost row).
+  static int cornerInset(int r, int row) {
+    static const uint8_t T[4][4] = {{1, 0, 0, 0}, {2, 1, 0, 0}, {3, 1, 1, 0}, {4, 2, 1, 1}};
+    if (r <= 0 || row >= r) return 0;
+    return T[(r > 4 ? 4 : r) - 1][row];
+  }
+  void roundRect(int x, int y, int w, int h, int r, bool fill, bool on = true) {
+    if (w <= 0 || h <= 0) return;
+    if (r * 2 > h) r = h / 2;
+    if (r * 2 > w) r = w / 2;
+    for (int j = 0; j < h; j++) {
+      int in = cornerInset(r, j < h - 1 - j ? j : h - 1 - j);
+      for (int i = x + in; i < x + w - in; i++) pixel(i, y + j, on);
+    }
+    if (!fill && w > 2 && h > 2) roundRect(x + 1, y + 1, w - 2, h - 2, r > 1 ? r - 1 : 0, true, !on);
+  }
+  void fillCircle(float cx, float cy, float r, bool on = true) {
+    for (int y = (int)floorf(cy - r); y <= (int)ceilf(cy + r); y++)
+      for (int x = (int)floorf(cx - r); x <= (int)ceilf(cx + r); x++) {
+        float dx = x - cx, dy = y - cy;
+        if (dx * dx + dy * dy <= r * r) pixel(x, y, on);
+      }
+  }
+  // Ring around (cx, cy) between rIn and rOut. Only the part from `from` to `to` is drawn
+  // (fractions of a turn, clockwise from 12 o'clock; 0..1 = whole ring). Round caps at both ends.
+  void arc(float cx, float cy, float rOut, float rIn, float from, float to, bool on = true) {
+    if (to - from <= 0) return;
+    const float kTurn = 6.2831853f;
+    bool full = to - from >= 0.999f;
+    for (int y = (int)floorf(cy - rOut); y <= (int)ceilf(cy + rOut); y++)
+      for (int x = (int)floorf(cx - rOut); x <= (int)ceilf(cx + rOut); x++) {
+        float dx = x - cx, dy = y - cy, d2 = dx * dx + dy * dy;
+        if (d2 > rOut * rOut || d2 < rIn * rIn) continue;
+        if (!full) {
+          float a = atan2f(dx, -dy) / kTurn;
+          if (a < 0) a += 1;
+          if (a < from || a > to) continue;
+        }
+        pixel(x, y, on);
+      }
+    if (full) return;
+    float rm = (rOut + rIn) / 2, rc = (rOut - rIn) / 2;
+    fillCircle(cx + rm * sinf(from * kTurn), cy - rm * cosf(from * kTurn), rc, on);
+    fillCircle(cx + rm * sinf(to * kTurn), cy - rm * cosf(to * kTurn), rc, on);
+  }
+  // Every n-th degree a dot on the circle - a faint track behind an arc.
+  void dottedCircle(float cx, float cy, float r, float from, float to, int stepDeg) {
+    for (int d = 0; d < 360; d += stepDeg) {
+      float t = d / 360.0f;
+      if (t < from || t > to) continue;
+      pixel((int)lroundf(cx + r * sinf(t * 6.2831853f)), (int)lroundf(cy - r * cosf(t * 6.2831853f)));
+    }
+  }
+  // Small bitmap from text rows ('#' = lit), e.g. icons.
+  void pattern(int x, int y, const char* const* rows, int n, bool on = true) {
+    for (int j = 0; j < n; j++)
+      for (int i = 0; rows[j][i]; i++)
+        if (rows[j][i] == '#') pixel(x + i, y + j, on);
+  }
+  void invertRect(int x, int y, int w, int h) {
+    for (int i = x; i < x + w; i++) for (int j = y; j < y + h; j++) pixel(i, j, !get(i, j));
+  }
 };
 
 // ------------------------------------------------------- read-out summary
@@ -128,6 +252,7 @@ struct OledScan {
   int health = -1;           // 0..100, < 0: unknown
   float tempC = 0;
   bool haveTemp = false;
+  float cycles = -1;         // equivalent full cycles, < 0: unknown
   char status[12] = "";      // good | watch | weak | unknown
   char error[64] = "";
 };
@@ -177,176 +302,299 @@ inline OledScan parseOledScan(const char* json) {
   if (oled_detail::num(json, "pack_v", v)) s.packV = v;
   if (oled_detail::num(json, "health", v)) s.health = (int)(v + 0.5f);
   if (oled_detail::num(json, "temp_c", v)) { s.tempC = v; s.haveTemp = true; }
+  if (oled_detail::num(json, "cycles", v)) s.cycles = v;
   return s;
 }
 
 // --------------------------------------------------------------- screen
-enum class OledMode : uint8_t { IDLE, SCANNING, PC, OTA, BOOT_HOLD };
+// COUNTDOWN: the bridge was just put on a battery (power-on) and reads it in a few seconds.
+enum class OledMode : uint8_t { IDLE, SCANNING, PC, OTA, BOOT_HOLD, COUNTDOWN };
 enum class OledWifi : uint8_t { SETUP, CONNECTING, CONNECTED, OFFLINE };
 
 struct OledView {
   OledMode mode = OledMode::IDLE;
-  int progress = 0;          // SCANNING: 0..100
+  int progress = 0;          // SCANNING / OTA: 0..100
   uint32_t bootHeldMs = 0;   // BOOT_HOLD
+  uint32_t countdownMs = 0;  // COUNTDOWN: time left until the read-out starts
+  uint32_t nowMs = 0;        // clock for animations
   OledWifi wifi = OledWifi::OFFLINE;
   int rssi = 0;              // dBm, CONNECTED
+  bool ble = false;          // a phone is connected over Bluetooth
   char ip[16] = "";          // CONNECTED: own IP; SETUP: IP of the setup access point
   char apName[33] = "";      // SETUP: name of the setup access point
   OledScan scan;
   const char* verdict = nullptr;  // "good"/"watch"/"weak"/"fail" from the PC (SHOW), overrides scan.status
-  long ageS = -1;            // age of the read-out in seconds (< 0: do not show)
+  long ageS = -1;            // age of the read-out in seconds (< 0: unknown)
   int unlockS = 0;           // > 0: settings unlocked for this many seconds
   long sleepInS = -1;        // >= 0: deep sleep in this many seconds
 };
 
 namespace oled_detail {
 inline const char* statusLabel(const char* st) {
-  if (!strcmp(st, "good")) return "Gut";
-  if (!strcmp(st, "watch")) return "Beobachten";
-  if (!strcmp(st, "weak") || !strcmp(st, "critical")) return "Schwach";
-  if (!strcmp(st, "fail")) return "Fehler";
-  return "Unbekannt";
+  if (!strcmp(st, "good")) return "GUT";
+  if (!strcmp(st, "watch")) return "MITTEL";
+  if (!strcmp(st, "weak")) return "SCHWACH";
+  if (!strcmp(st, "critical")) return "KRITISCH";
+  if (!strcmp(st, "fail")) return "FEHLER";
+  return "?";
 }
 inline void fmtDecimal(char* out, size_t cap, float v, int dec, const char* unit) {
   snprintf(out, cap, "%.*f%s", dec, (double)v, unit);
   for (char* p = out; *p; p++) if (*p == '.') *p = ',';    // German decimal comma
 }
-inline void fmtAge(char* out, size_t cap, long s) {
-  if (s < 60) snprintf(out, cap, "jetzt");
-  else if (s < 3600) snprintf(out, cap, "%ld min", s / 60);
-  else if (s < 86400) snprintf(out, cap, "%ld h", s / 3600);
-  else snprintf(out, cap, "%ld d", s / 86400);
+// Model without the production years: "5Ah XC (2019-2021)" -> "5Ah XC".
+inline void shortModel(char* out, size_t cap, const char* m) {
+  snprintf(out, cap, "%s", m[0] ? m : "M18-Akku");
+  char* p = strstr(out, " (");
+  if (p) *p = 0;
 }
-// Word-wraps s into lines of at most `cols` characters, draws at most `maxLines` of them.
-inline int wrap(OledCanvas& c, int y, const char* s, int cols, int maxLines) {
-  char line[24];
+// Word-wraps s (small font) into lines no wider than `width` pixels, draws at most `maxLines`.
+inline int wrapS(OledCanvas& c, int x, int y, int width, const char* s, int maxLines) {
+  char line[64];
   int lines = 0;
   while (*s && lines < maxLines) {
     while (*s == ' ') s++;
-    const char* p = s;
-    const char* lastBreak = nullptr;
-    int n = 0;
-    while (*p && n < cols) {
-      if (*p == ' ') lastBreak = p;
-      oledGlyph(p);
-      n++;
+    const char* fit = s;
+    for (const char* p = s; *p;) {              // add whole words while they fit
+      const char* q = p;
+      while (*q == ' ') q++;
+      while (*q && *q != ' ') q++;
+      size_t len = (size_t)(q - s);
+      if (len >= sizeof(line)) break;
+      memcpy(line, s, len);
+      line[len] = 0;
+      if (OledCanvas::textWidthS(line) > width) break;
+      fit = p = q;
     }
-    const char* end = (*p && lastBreak) ? lastBreak : p;
-    size_t len = (size_t)(end - s);
+    if (fit == s) {                               // a single word wider than the line: cut it
+      size_t n = 0;
+      for (const char* q = s; *q;) {
+        const char* r = q;
+        oledGlyph(r);
+        if (n + (size_t)(r - q) >= sizeof(line)) break;
+        memcpy(line + n, q, (size_t)(r - q));
+        line[n + (r - q)] = 0;
+        if (OledCanvas::textWidthS(line) > width) break;
+        n += (size_t)(r - q);
+        fit = q = r;
+      }
+      if (fit == s) oledGlyph(fit);
+    }
+    size_t len = (size_t)(fit - s);
     if (len >= sizeof(line)) len = sizeof(line) - 1;
     memcpy(line, s, len);
     line[len] = 0;
-    c.text(0, y + lines * 10, line);
+    c.textS(x, y + lines * 10, line);
     lines++;
-    s = end;
+    s = fit;
   }
   return lines;
 }
-inline void wifiBars(OledCanvas& c, int x, int rssi) {
-  int bars = rssi >= -60 ? 3 : rssi >= -72 ? 2 : 1;
-  for (int i = 0; i < 3; i++) {
-    int h = 3 + i * 2;
-    if (i < bars) c.fillRect(x + i * 3, 7 - h, 2, h);
-    else c.pixel(x + i * 3, 6);
+
+static const char* const ICON_BT[] = {
+  "..#..", "..##.", "#.#.#", ".###.", "..#..", ".###.", "#.#.#", "..##.", "..#.."};
+static const char* const ICON_LOCK_OPEN[] = {
+  "...###", "..#...", "..#...", "######", "######", "##..##", "######", "######"};
+
+// Wi-Fi / Bluetooth / unlocked symbols, right-aligned at `right` (9 px high); returns the x left of them.
+inline int statusIcons(OledCanvas& c, int right, int y, const OledView& v) {
+  int x = right;
+  if (v.wifi == OledWifi::CONNECTED || v.wifi == OledWifi::CONNECTING) {
+    int bars = v.wifi == OledWifi::CONNECTING ? (int)(v.nowMs / 300 % 5)
+             : v.rssi >= -60 ? 4 : v.rssi >= -70 ? 3 : v.rssi >= -80 ? 2 : 1;
+    x -= 11;
+    for (int i = 0; i < 4; i++) {
+      int h = 3 + i * 2;
+      if (i < bars) c.fillRect(x + i * 3, y + 9 - h, 2, h);
+      else c.fillRect(x + i * 3, y + 8, 2, 1);
+    }
+    x -= 5;
+  } else if (v.wifi == OledWifi::SETUP) {
+    x -= 15;
+    c.roundRect(x, y, 15, 9, 2, true);
+    c.textS(x + 3, y + 1, "AP", false);
+    x -= 5;
   }
+  if (v.ble) { x -= 5; c.pattern(x, y, ICON_BT, 9); x -= 5; }
+  if (v.unlockS > 0) { x -= 6; c.pattern(x, y + 1, ICON_LOCK_OPEN, 8); x -= 5; }
+  return x;
+}
+
+// Rounded bar with a moving stripe pattern in the filled part.
+inline void progressBar(OledCanvas& c, int x, int y, int w, int h, int pct, uint32_t nowMs) {
+  pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+  c.roundRect(x, y, w, h, 3, false);
+  int fw = (w - 4) * pct / 100;
+  if (fw <= 0) return;
+  c.roundRect(x + 2, y + 2, fw, h - 4, 2, true);
+  int phase = (int)(nowMs / 70 % 8);
+  for (int i = x + 2; i < x + 2 + fw; i++)
+    for (int j = y + 2; j < y + h - 2; j++)
+      if (((i - j - phase) % 8 + 8) % 8 < 3 && c.get(i, j)) c.pixel(i, j, false);
+}
+
+// Inverted pill at the bottom for short notices (deep sleep soon, settings unlocked).
+inline bool footerNotice(OledCanvas& c, const OledView& v) {
+  char b[32];
+  if (v.sleepInS >= 0 && v.sleepInS <= 60) snprintf(b, sizeof(b), "Schlafe in %ld s", v.sleepInS);
+  else if (v.unlockS > 0) snprintf(b, sizeof(b), "Entsperrt %d:%02d", v.unlockS / 60, v.unlockS % 60);
+  else return false;
+  int w = OledCanvas::textWidthS(b) + 12;
+  c.fillRect(0, 52, 128, 12, false);
+  c.roundRect((128 - w) / 2, 53, w, 11, 3, true);
+  c.textS((128 - w) / 2 + 6, 55, b, false);
+  return true;
+}
+
+// Ring that loses its arc clockwise from 12 o'clock while `elapsed` goes 0 -> 1, number inside.
+inline void countdownRing(OledCanvas& c, int cx, int cy, float elapsed, const char* num) {
+  if (elapsed < 0) elapsed = 0;
+  if (elapsed > 1) elapsed = 1;
+  c.dottedCircle(cx + 0.5f, cy + 0.5f, 26.2f, 0, elapsed, 10);
+  c.arc(cx + 0.5f, cy + 0.5f, 28.5f, 24, elapsed, 1);
+  c.textCenter(OLED_BIG, cx + 1, cy - 13, num);
+}
+
+inline void bang(OledCanvas& c, int cx, int top) {          // "!" for the error circle
+  c.roundRect(cx - 2, top, 4, 13, 1, true);
+  c.roundRect(cx - 2, top + 16, 4, 4, 1, true);
 }
 }  // namespace oled_detail
 
 inline void renderOled(OledCanvas& c, const OledView& v) {
   using namespace oled_detail;
-  char b[40];
+  char b[48];
   c.clear();
 
-  // header: name left, Wi-Fi state right
-  c.text(0, 0, "M18-Brücke");
-  switch (v.wifi) {
-    case OledWifi::CONNECTED: c.textRight(0, "WLAN", 1); wifiBars(c, 128 - 6 * 4 - 10, v.rssi); break;
-    case OledWifi::SETUP: c.textRight(0, "Setup"); break;
-    case OledWifi::CONNECTING: c.textRight(0, "verbinde"); break;
-    default: c.textRight(0, "offline");
-  }
-  c.hline(0, 9, 128);
-
-  // footer: how to reach the bridge, or a countdown
-  if (v.mode == OledMode::IDLE && v.sleepInS >= 0 && v.sleepInS <= 60) {
-    snprintf(b, sizeof(b), "Schlafe in %ld s", v.sleepInS);
-    c.text(0, 56, b);
-  } else if (v.unlockS > 0) {
-    snprintf(b, sizeof(b), "Entsperrt %d:%02d", v.unlockS / 60, v.unlockS % 60);
-    c.text(0, 56, b);
-  } else if (v.wifi == OledWifi::SETUP && v.apName[0]) {
-    c.text(0, 56, v.apName);
-  } else if (v.ip[0]) {
-    c.text(0, 56, v.ip);
-  }
-
   switch (v.mode) {
-    case OledMode::OTA:
-      c.textCenter(20, "Firmware-Update");
-      c.textCenter(34, "nicht ausstecken");
-      return;
-    case OledMode::BOOT_HOLD:
-      c.textCenter(14, "BOOT gehalten");
-      if (v.bootHeldMs >= 5000) {
-        c.textCenter(30, "WLAN wird gelöscht");
-      } else {
-        snprintf(b, sizeof(b), "WLAN vergessen in %u s", (unsigned)((5000 - v.bootHeldMs + 999) / 1000));
-        c.textCenter(30, b);
-      }
-      return;
-    case OledMode::SCANNING: {
-      c.textCenter(14, "Lese Akku ...");
-      int p = v.progress < 0 ? 0 : v.progress > 100 ? 100 : v.progress;
-      c.rect(4, 28, 120, 10);
-      c.fillRect(6, 30, 116 * p / 100, 6);
-      snprintf(b, sizeof(b), "%d %%", p);
-      c.textCenter(42, b);
+    case OledMode::COUNTDOWN: {
+      uint32_t left = v.countdownMs;
+      unsigned sec = (unsigned)((left + 999) / 1000);
+      float elapsed = left ? 1.0f - (float)((left - 1) % 1000 + 1) / 1000.0f : 1.0f;
+      snprintf(b, sizeof(b), "%u", sec);
+      countdownRing(c, 29, 31, elapsed, b);
+      c.text(OLED_MID, 64, 9, "Akku");
+      c.text(OLED_MID, 64, 25, "auslesen");
+      statusIcons(c, 128, 54, v);
       return;
     }
-    case OledMode::PC:
-      c.textCenter(18, "PC verbunden");
-      c.textCenter(32, "liest den Akku");
+    case OledMode::BOOT_HOLD: {
+      if (v.bootHeldMs >= 5000) {
+        c.textCenter(OLED_MID, 64, 12, "WLAN wird");
+        c.textCenter(OLED_MID, 64, 29, "gelöscht");
+        return;
+      }
+      snprintf(b, sizeof(b), "%u", (unsigned)((5000 - v.bootHeldMs + 999) / 1000));
+      countdownRing(c, 29, 31, v.bootHeldMs / 5000.0f, b);
+      c.text(OLED_MID, 64, 4, "WLAN");
+      c.text(OLED_MID, 64, 20, "löschen?");
+      c.textS(64, 42, "Loslassen =");
+      c.textS(64, 52, "abbrechen");
       return;
+    }
+    case OledMode::OTA:
+      c.text(OLED_MID, 0, -3, "Firmware-Update");
+      progressBar(c, 0, 22, 128, 14, v.progress, v.nowMs);
+      snprintf(b, sizeof(b), "%d %%  -  nicht ausstecken", v.progress < 0 ? 0 : v.progress > 100 ? 100 : v.progress);
+      c.textCenterS(64, 46, b);
+      return;
+    case OledMode::PC: {
+      c.text(OLED_MID, 0, -3, "PC-Modus");
+      statusIcons(c, 128, 1, v);
+      c.textS(0, 24, "Der PC liest den Akku");
+      c.textS(0, 34, "über USB");
+      int dots = (int)(v.nowMs / 400 % 4);
+      for (int i = 0; i < dots; i++) c.roundRect(2 + i * 8, 52, 4, 4, 1, true);
+      return;
+    }
+    case OledMode::SCANNING: {
+      int p = v.progress < 0 ? 0 : v.progress > 100 ? 100 : v.progress;
+      c.text(OLED_MID, 0, -3, "Lese Akku");
+      statusIcons(c, 128, 1, v);
+      snprintf(b, sizeof(b), "%d", p);
+      int w = OledCanvas::textWidth(OLED_BIG, b) + 3 + OledCanvas::textWidth(OLED_MID, "%");
+      int x = c.text(OLED_BIG, (128 - w) / 2, 16, b);
+      c.text(OLED_MID, x + 2, 30, "%");
+      progressBar(c, 0, 50, 128, 14, p, v.nowMs);
+      return;
+    }
     default: break;
   }
 
   if (!v.scan.valid) {                                       // nothing read yet
-    c.textCenter(16, "Bereit", 2);
-    c.textCenter(36, "Akku aufstecken,");
-    c.textCenter(45, "im Browser lesen");
+    c.text(OLED_MID, 0, -3, "Akkuscan");
+    statusIcons(c, 128, 1, v);
+    c.roundRect(2, 22, 28, 17, 3, false);                    // battery with three bars
+    c.roundRect(30, 26, 3, 9, 1, true);
+    for (int i = 0; i < 3; i++) c.roundRect(6 + i * 8, 26, 6, 9, 1, true);
+    c.text(OLED_MID, 40, 15, "Bereit");
+    c.textS(40, 34, "Auf Akku stecken");
+    if (!footerNotice(c, v)) {
+      if (v.wifi == OledWifi::SETUP && v.apName[0]) snprintf(b, sizeof(b), "WLAN %s", v.apName);
+      else if (v.ip[0]) snprintf(b, sizeof(b), "%s", v.ip);
+      else b[0] = 0;
+      c.textS(0, 56, b);
+    }
     return;
   }
+
   if (!v.scan.ok) {                                          // last read-out failed
-    c.fillRect(0, 12, 128, 10);
-    c.text(2, 13, "Lesen fehlgeschlagen", 1, false);
-    wrap(c, 25, v.scan.error, 21, 3);
+    bool none = strstr(v.scan.error, "antwortet nicht") || strstr(v.scan.error, "Sync");
+    c.arc(18.5f, 20.5f, 17.5f, 14.5f, 0, 1);
+    bang(c, 19, 10);
+    if (none) {
+      c.text(OLED_MID, 44, 0, "Kein Akku");
+      c.text(OLED_MID, 44, 16, "erkannt");
+      wrapS(c, 44, 38, 84, "Brücke richtig aufstecken", 2);
+    } else {
+      c.text(OLED_MID, 44, 0, "Lesen fehl-");
+      c.text(OLED_MID, 44, 16, "geschlagen");
+      wrapS(c, 0, 44, 128, v.scan.error, 2);
+    }
+    footerNotice(c, v);
     return;
   }
 
-  // last read-out: model and age, pack voltage (large), state and health, temperature
-  c.text(0, 13, v.scan.model[0] ? v.scan.model : "M18-Akku");
-  if (v.ageS >= 0 && OledCanvas::textWidth(v.scan.model) < 128 - 6 * 6) {
-    fmtAge(b, sizeof(b), v.ageS);
-    c.textRight(13, b);
-  }
-  if (v.scan.packV >= 0) fmtDecimal(b, sizeof(b), v.scan.packV, 2, " V");
-  else snprintf(b, sizeof(b), "-- V");
-  c.textCenter(24, b, 2);
-
+  // read-out: health as points (large), verdict, model, voltage, temperature, cycles, 10 dots
   const char* st = v.verdict ? v.verdict : v.scan.status;
-  bool bad = !strcmp(st, "weak") || !strcmp(st, "critical") || !strcmp(st, "fail");
-  if (v.scan.health >= 0) snprintf(b, sizeof(b), "%s %d %%", statusLabel(st), v.scan.health);
-  else snprintf(b, sizeof(b), "%s", statusLabel(st));
-  if (bad) {                                                 // weak battery: white bar, dark text
-    c.fillRect(0, 42, OledCanvas::textWidth(b) + 4, 10);
-    c.text(2, 43, b, 1, false);
+  if (v.scan.health >= 0) snprintf(b, sizeof(b), "%d", v.scan.health);
+  else snprintf(b, sizeof(b), "--");
+  int scoreW = OledCanvas::textWidth(OLED_BIG, b);
+  c.textCenter(OLED_BIG, 29, 1, b);
+  c.textCenterS(30, 33, "PUNKTE");
+
+  // verdict badge top right; wider for long labels as long as it clears the number
+  const char* label = statusLabel(st);
+  int lw = OledCanvas::textWidth(OLED_MID, label), bx = 62;
+  if (lw + 6 > 128 - bx) bx = 128 - (lw + 6);
+  int scoreRight = 29 - scoreW / 2 + scoreW;
+  if (bx < scoreRight + 2) {                                 // no room: badge at 62 with small text
+    bx = 62;
+    c.roundRect(bx, 0, 128 - bx, 17, 3, true);
+    c.textCenterS((bx + 128) / 2, 5, label, false);
   } else {
-    c.text(0, 43, b);
+    c.roundRect(bx, 0, 128 - bx, 17, 3, true);
+    c.textCenter(OLED_MID, (bx + 128) / 2 + 1, -1, label, false);
   }
+  shortModel(b, sizeof(b), v.scan.model);
+  c.textS(64, 21, b);
+  if (v.scan.packV >= 0) fmtDecimal(b, sizeof(b), v.scan.packV, 1, " V");
+  else snprintf(b, sizeof(b), "-- V");
   if (v.scan.haveTemp) {
-    fmtDecimal(b, sizeof(b), v.scan.tempC, 0, "°C");
-    c.textRight(43, b);
+    char t[16];
+    fmtDecimal(t, sizeof(t), v.scan.tempC, 0, " °C");
+    size_t n = strlen(b);
+    snprintf(b + n, sizeof(b) - n, "  %s", t);
   }
+  c.textS(64, 31, b);
+  if (v.scan.cycles >= 0) {
+    snprintf(b, sizeof(b), "%.0f Zyklen", (double)v.scan.cycles);
+    c.textS(64, 41, b);
+  }
+
+  if (footerNotice(c, v)) return;
+  int filled = v.scan.health < 0 ? 0 : (v.scan.health + 5) / 10;
+  for (int i = 0; i < 10; i++) c.roundRect(i * 13, 53, 11, 11, 3, i < filled);
 }
 
 }  // namespace m18

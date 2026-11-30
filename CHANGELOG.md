@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.15 – Aufstecken, Countdown, Ergebnis: neue OLED-Anzeige und automatisches Auslesen
+- **Automatisch auslesen beim Aufstecken:** Die Brücke wird aus dem Akku versorgt, Aufstecken schaltet sie ein. Nach dem Einschalten
+  (und nach dem Aufwecken mit BOOT) zählt sie 4 Sekunden herunter und liest den Akku dann von selbst aus. BOOT bricht ab, ein PC-Befehl
+  über USB hat Vorrang. Abschaltbar unter **Gerät → Automatisch auslesen** (`/api/power` `autoscan=0|1`). LED im Countdown: weiß pulsierend.
+- **App:** Ist sie per Bluetooth oder WLAN verbunden (oder verbindet sie sich danach neu), folgt sie Countdown und Lesen und zeigt das Ergebnis
+  sofort als neue Messung – Hochladen (angemeldet) und „Name & Gruppe“ wie beim Auslesen per Knopf. Neu: `scan_id` in `/api/last`,
+  `/api/status` und `INFO`, dazu `auto_ms` (Restzeit) und `"auto":true` bei automatischen Messungen. „Nächsten Akku scannen“ wartet auf die
+  Brücke und übernimmt deren automatische Messung, statt eine zweite zu starten. Der Demo-Modus zeigt den neuen Ablauf.
+- **OLED neu gestaltet:** Schriften aus Barlow Semi Condensed (SIL Open Font License) statt der 5×7-Pixelschrift für Zahlen und Überschriften.
+  - Countdown: Ring mit großer Sekundenzahl, der Ring verschwindet in jeder Sekunde einmal rundherum.
+  - Lesen: großer Prozentwert, abgerundeter Balken mit laufenden Streifen.
+  - Ergebnis: **Zustand in Punkten** (0–100) groß, Schild GUT / MITTEL / SCHWACH / KRITISCH, Akkutyp, Spannung, Temperatur, Vollzyklen,
+    unten zehn Punkte als Skala.
+  - Kein Akku / Fehler mit Symbol, „Bereit“ mit Akku-Symbol, Symbole für WLAN, Bluetooth und Entsperrt.
+  - Animationen mit ~16 Bildern pro Sekunde, sonst 5; nur geänderte Zeilen werden gesendet.
+- `./sim_bridge oled <ordner>` schreibt alle Bildschirme als PBM-Bilder; `tools/gen_oled_fonts.py` erzeugt die Schriften.
+
 ## 1.14 – ESP32-S3 SuperMini mit OLED-Anzeige
 - **Neue Board-Variante `BOARD_SUPERMINI`** für die eigene Platine mit ESP32-S3 SuperMini (4 MB Flash, 2 MB PSRAM):
   TX GPIO7, RX GPIO6, WS2812 an GPIO48 und eine 5-mm-RGB-LED (rot GPIO13, grün GPIO11, blau GPIO12), CHG_EN GPIO5 bleibt Low.

@@ -137,7 +137,8 @@ details.rg{border-top:1px solid var(--line)}details.rg summary{cursor:pointer;pa
       <div><label style="margin-top:0">Kommentar (optional)</label><input id="comment" maxlength="200" placeholder="z. B. Akku 3 aus Koffer"></div></div>
     <button class="btn primary big" id="readbtn">Akku auslesen</button>
     <div class="prog" id="prog" hidden><i></i></div>
-    <p class="hint" id="readhint">Akku am Adapter anschließen und auslesen (dauert ca. 7 Sekunden).</p></div>
+    <p class="hint" id="readhint">Brücke auf den Akku stecken: Sie liest ihn nach 4 Sekunden von selbst aus, das Ergebnis erscheint hier.
+      Oder auf „Akku auslesen“ tippen (dauert ca. 7 Sekunden).</p></div>
   <div id="result"></div>
 </section>
 <section id="tab-verlauf" hidden>
@@ -183,6 +184,11 @@ details.rg{border-top:1px solid var(--line)}details.rg summary{cursor:pointer;pa
     <input type="file" id="fwfile" accept=".bin"><button class="btn primary" id="fwbtn" style="margin-top:10px">Firmware hochladen</button>
     <div class="prog" id="fwprog" hidden><i></i></div><div id="fwres"></div>
     <p class="hint">.bin aus der Arduino IDE: <i>Sketch → Kompilierte Binärdatei exportieren</i> (die Datei ohne „bootloader“/„merged“ im Namen).</p></div></div>
+  <div class="card"><h2>Automatisch auslesen</h2>
+    <label style="display:flex;gap:10px;align-items:flex-start;font-weight:normal"><input type="checkbox" id="autoscan" style="width:auto;margin-top:3px">
+      <span>Beim Aufstecken auf einen Akku automatisch auslesen (4-Sekunden-Countdown auf dem Display, BOOT-Taste bricht ab)</span></label>
+    <p class="hint">Die Brücke wird aus dem Akku versorgt – Aufstecken schaltet sie ein. Das Ergebnis wird gespeichert, erscheint in der App
+      und wird hochgeladen, wenn die Brücke oder die App mit einem Konto verbunden ist.</p></div>
   <div class="card"><h2>Energiesparen</h2><div id="sleepstate"></div>
     <label>Tiefschlaf nach Ruhe von</label><select id="sleepmin"><option value="0">nie</option><option value="10">10 Minuten</option>
       <option value="30">30 Minuten</option><option value="60">1 Stunde</option><option value="240">4 Stunden</option></select>
@@ -344,36 +350,64 @@ function hostPreview(){$("#hostpreview").textContent="http://"+($("#host").value
 $("#host").oninput=hostPreview;
 
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-/* Reading several batteries in a row: after a read the button becomes "Nächsten Akku scannen". The module restarts when it
-   is moved to the next battery – we wait until it answers again (Bluetooth reconnects by itself) and then read right away. */
-let NEXT=false,WAITING=false,LASTSER=null;
+/* Read-outs. The bridge reads by itself when it is put on a battery (power-on: 4-second countdown on its display), or the
+   button starts one. Either way we follow it over /api/status and treat each result once as new ("scan_id"): show it,
+   upload it (logged in) and offer name and group. Several batteries in a row: move the bridge, the app reconnects and the
+   next result appears by itself. */
+let NEXT=false,WAITING=false,LASTSER=null,FOLLOW=false;
+function seenIds(){return ls.get("m18.seen")||[];}
+function markSeen(id){if(!id)return;const s=seenIds();if(!s.includes(id)){s.push(id);ls.set("m18.seen",s.slice(-60));}}
+function freshId(id){return !!id&&!/-0$/.test(id)&&!seenIds().includes(id);}
 async function moduleUp(){try{const r=await fetch("/api/info",window.AbortSignal&&AbortSignal.timeout?{signal:AbortSignal.timeout(4000)}:{});return r.ok;}catch(e){return false;}}
 async function waitModule(){const b=$("#readbtn");WAITING=true;
-  b.innerHTML='<span class="spin"></span> Warte auf das Modul … (tippen zum Abbrechen)';
-  $("#readhint").textContent="Modul auf den nächsten Akku stecken – sobald es wieder verbunden ist, wird automatisch ausgelesen.";
+  b.innerHTML='<span class="spin"></span> Warte auf die Brücke … (tippen zum Abbrechen)';
+  $("#readhint").textContent="Brücke auf den nächsten Akku stecken – sie liest ihn von selbst aus, das Ergebnis erscheint hier.";
   while(WAITING){if(await moduleUp())break;await sleep(1500);}
   const ok=WAITING;WAITING=false;return ok;}
-async function doRead(){const b=$("#readbtn"),pg=$("#prog");b.disabled=true;b.innerHTML='<span class="spin"></span> Lese Akku …';
-  pg.hidden=false;pg.firstChild.style.width="0%";let ok=false;
+/* A new read-out: show it, upload it, offer name and group. agoMs = how long ago the bridge finished it. */
+function handleRead(d,agoMs){
+  render(d,new Date(Date.now()-(agoMs||0)).toLocaleTimeString("de-DE"));
+  if(d&&d.scan_id)markSeen(d.scan_id);
+  cloudAfterRead(d,{ts:Math.floor((Date.now()-(agoMs||0))/1000),ts_src:window.M18_BLE?"app":"browser",loc:$("#loc").value,comment:$("#comment").value});
+  const ok=!!(d&&d.ok);
+  $("#readhint").textContent=ok?(d.auto?"Beim Aufstecken automatisch gelesen. ":"")+"Nächster Akku: Brücke umstecken – sie liest ihn von selbst aus, die Verbindung baut sich wieder auf."
+    :"Auslesen hat nicht geklappt – Brücke richtig aufgesteckt? Dann auf „Akku auslesen“ tippen.";
+  if(ok&&LASTSER&&d.eserial==LASTSER)$("#result").insertAdjacentHTML("afterbegin",'<div class="box info" style="margin:0 0 14px">Das ist derselbe Akku wie eben ('+esc(d.eserial)+'). Schon auf den nächsten Akku umgesteckt?</div>');
+  if(ok){LASTSER=d.eserial;quickName(d);}
+  $("#comment").value="";info();
+  return ok;}
+/* Follows a pending (countdown) or running read-out on the bridge until its result is there. */
+async function follow(){if(FOLLOW)return false;FOLLOW=true;
+  const b=$("#readbtn"),pg=$("#prog");b.disabled=true;pg.hidden=false;pg.firstChild.style.width="0%";let ok=false,ago=0;
+  try{for(let i=0;i<300;i++){let st;try{st=await j("/api/status");}catch(e){await sleep(800);continue;}
+      if(st.auto_ms>0){b.innerHTML='<span class="spin"></span> Auslesen startet in '+Math.ceil(st.auto_ms/1000)+' s …';pg.firstChild.style.width="0%";}
+      else if(st.reading){b.innerHTML='<span class="spin"></span> Lese Akku …';pg.firstChild.style.width=st.progress+"%";}
+      else{ago=st.done_ms_ago||0;break;}
+      await sleep(400);}
+    ok=handleRead(await j("/api/last"),ago);}
+  catch(e){$("#result").innerHTML=`<div class="card"><div class="box err">Keine Antwort vom Gerät.</div></div>`;}
+  finally{FOLLOW=false;b.disabled=false;NEXT=ok||NEXT;b.textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";pg.hidden=true;}
+  return true;}
+/* Did the bridge start (or finish) a read-out we have not shown? Then show it - also when the phone connects later. */
+async function autoCheck(){if(FOLLOW||WAITING||!INFO)return false;
+  if(INFO.auto_ms>0||(INFO.reading&&INFO.scan_id!==undefined)){tab("akku");follow();return true;}
+  if(freshId(INFO.scan_id)){let d,st;try{[d,st]=await Promise.all([j("/api/last"),j("/api/status")]);}catch(e){return false;}
+    if(!d||!freshId(d.scan_id))return false;
+    tab("akku");NEXT=!!d.ok||NEXT;$("#readbtn").textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";
+    handleRead(d,st&&st.done_ms_ago||0);return true;}
+  return false;}
+async function doRead(){const b=$("#readbtn");b.disabled=true;b.innerHTML='<span class="spin"></span> Lese Akku …';
   try{try{localStorage.setItem("m18.loc",$("#loc").value);localStorage.setItem("m18.comment",$("#comment").value);}catch(e){}
     const body=new URLSearchParams({t:Math.floor(Date.now()/1000),loc:$("#loc").value,comment:$("#comment").value});
     const r=await fetch("/api/read",{method:"POST",body});
-    if(r.status==409){$("#readhint").textContent="Gerät ist beschäftigt (PC liest gerade über die Brücke) – gleich nochmal versuchen.";return;}
-    for(let i=0;i<120;i++){await sleep(500);let st;try{st=await j("/api/status");}catch(e){continue;}
-      pg.firstChild.style.width=st.progress+"%";if(!st.reading)break;}
-    const d=await j("/api/last");render(d,new Date().toLocaleTimeString("de-DE"));
-    cloudAfterRead(d,{ts:Math.floor(Date.now()/1000),ts_src:window.M18_BLE?"app":"browser",loc:$("#loc").value,comment:$("#comment").value});
-    ok=!!(d&&d.ok);
-    $("#readhint").textContent=ok?"Fertig. Für den nächsten Akku: Modul umstecken und auf „Nächsten Akku scannen“ tippen – die Verbindung baut sich von selbst wieder auf."
-      :"Auslesen hat nicht geklappt – Modul richtig aufgesteckt? Dann nochmal tippen.";
-    if(ok&&LASTSER&&d.eserial==LASTSER)$("#result").insertAdjacentHTML("afterbegin",'<div class="box info" style="margin:0 0 14px">Das ist derselbe Akku wie eben ('+esc(d.eserial)+'). Schon auf den nächsten Akku umgesteckt?</div>');
-    if(ok){LASTSER=d.eserial;quickName(d);}
-    $("#comment").value="";info();}
-  catch(e){$("#result").innerHTML=`<div class="card"><div class="box err">Keine Antwort vom Gerät.</div></div>`;}
-  finally{b.disabled=false;NEXT=ok||NEXT;b.textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";pg.hidden=true;}}
+    if(r.status==409){$("#readhint").textContent="Gerät ist beschäftigt (PC liest gerade über die Brücke) – gleich nochmal versuchen.";return;}}
+  catch(e){$("#result").innerHTML=`<div class="card"><div class="box err">Keine Antwort vom Gerät.</div></div>`;return;}
+  finally{b.disabled=false;b.textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";}
+  await follow();}
 $("#readbtn").onclick=async()=>{
   if(WAITING){WAITING=false;return;}                           /* second tap while waiting = cancel */
-  if(NEXT&&!(await moduleUp())){if(!(await waitModule())){$("#readbtn").textContent="Nächsten Akku scannen";$("#readhint").textContent="Abgebrochen.";return;}}
+  if(NEXT&&!(await moduleUp())){if(!(await waitModule())){$("#readbtn").textContent="Nächsten Akku scannen";$("#readhint").textContent="Abgebrochen.";return;}
+    await info();if(await autoCheck())return;}                 /* it reads by itself after being put on the battery */
   await doRead();};
 /* After a read (logged in): give the battery a name and put it into a group right away. */
 async function quickName(d){if(!SESS||RECOVERY||!d||!d.eserial)return;
@@ -476,9 +510,12 @@ $("#passbtn").onclick=async()=>{const a=$("#newpass").value,b=$("#newpass2").val
   if(!r.ok){alert("Fehler: "+(e.error||r.status));return;}
   alert(a?"Passwort gesetzt. Der Browser fragt gleich danach (Benutzer „m18“).":"Passwortschutz ausgeschaltet.");$("#newpass").value=$("#newpass2").value="";location.reload();};
 /* Energiesparen */
-function sleepInit(){if(INFO.sleep_min==null)return;$("#sleepmin").value=String(INFO.sleep_min);
+function sleepInit(){if(INFO.autoscan!=null)$("#autoscan").checked=!!INFO.autoscan;$("#autoscan").closest(".card").hidden=INFO.autoscan==null;
+  if(INFO.sleep_min==null)return;$("#sleepmin").value=String(INFO.sleep_min);
   if(![...$("#sleepmin").options].some(o=>o.value==String(INFO.sleep_min))){const o=document.createElement("option");o.value=o.textContent=INFO.sleep_min;$("#sleepmin").appendChild(o);$("#sleepmin").value=String(INFO.sleep_min);}
   $("#sleepstate").innerHTML=INFO.sleep_min?`<p class="hint" style="margin:0 0 6px">Schläft in ca. ${Math.ceil(INFO.sleep_in_s/60)} min, wenn niemand die Brücke benutzt.</p>`:"";}
+$("#autoscan").onchange=async()=>{const r=await fetch("/api/power",{method:"POST",body:new URLSearchParams({autoscan:$("#autoscan").checked?"1":"0"})});
+  if(!r.ok)alert("Fehler");devInfo();};
 $("#sleepsave").onclick=async()=>{const r=await fetch("/api/power",{method:"POST",body:new URLSearchParams({sleep_min:$("#sleepmin").value})});
   alert(r.ok?"Gespeichert":"Fehler");devInfo();};
 /* LED */
@@ -890,9 +927,10 @@ async function cloudLinkLoad(){const el=$("#cloudlink");if(!el)return;let st;
       await post({action:"link",url:SB.url,key:SB.key,token:r.token});msg("Verknüpft – die Brücke lädt ab jetzt selbst hoch.",true);setTimeout(cloudLinkLoad,1500);}
     catch(e){msg(e.message);}finally{if($("#cllink"))$("#cllink").disabled=false;}};}
 let started=false;
-async function start(){await info();try{const d=await j("/api/last");if(d&&d.eserial!==undefined)render(d,"zuletzt");}catch(e){}
-  if(!window.M18_BLE&&INFO.wifi!="sta")tab("wlan");
-  if(!started){started=true;setInterval(()=>{const t=$("nav button.on").dataset.tab;info();if(t=="wlan")wifiState();},3000);}}
+async function start(){await info();
+  if(!(await autoCheck())){try{const d=await j("/api/last");if(d&&d.eserial!==undefined){render(d,"zuletzt");markSeen(d.scan_id);}}catch(e){}
+    if(!window.M18_BLE&&INFO&&INFO.wifi!="sta")tab("wlan");}
+  if(!started){started=true;setInterval(async()=>{const t=$("nav button.on").dataset.tab;await info();autoCheck();if(t=="wlan")wifiState();},3000);}}
 cloudInit();
 window.M18_START=start;                 /* the Bluetooth app (akkuscan.app/app/) calls start() once connected */
 if(!window.M18_BLE)start();

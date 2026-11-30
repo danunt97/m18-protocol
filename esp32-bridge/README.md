@@ -62,17 +62,42 @@ das passt nicht in die 1,875-MB-App-Bereiche. Die CI baut den SuperMini deshalb 
 In der SuperMini-Variante zeigt ein **0,96″-OLED mit SSD1306** (128 × 64, I²C, Adresse 0x3C oder 0x3D, z. B. QIQIAZI) an der Buchse J1
 (GND, VCC 3V3, SCL, SDA) den Zustand. Eine zusätzliche Bibliothek braucht es nicht. Module mit **SH1106** (meist 1,3″) zeigen ein verschobenes Bild und werden nicht unterstützt.
 
-| Zeile | Inhalt |
-|---|---|
-| oben | „M18-Brücke“, rechts WLAN mit Signalbalken, „Setup“, „verbinde“ oder „offline“ |
-| Mitte | nach dem Auslesen: Akkutyp und Alter, **Pack-Spannung** groß, Zustand (Gut/Beobachten/Schwach) mit Gesundheit in %, Temperatur. Ist der Akku schwach, steht der Zustand hell hinterlegt |
-| | beim Lesen: Fortschrittsbalken. Bei einem Fehler „Lesen fehlgeschlagen“ mit dem Grund. Außerdem: PC verbunden, Firmware-Update, BOOT-Countdown, vor dem ersten Lesen „Bereit“ |
-| unten | IP-Adresse (im Einrichtungsmodus der Name des Setup-WLANs), „Entsperrt m:ss“ oder „Schlafe in … s“ |
+Schriften: große Ziffern und Überschriften in **Barlow Semi Condensed** (SIL Open Font License, als Bitmaps in
+`m18_oled_fonts.h`, erzeugt mit `tools/gen_oled_fonts.py`), Kleingedrucktes in einer 5×7-Pixelschrift mit proportionalen Abständen.
 
-- Das Ergebnis gilt auch für Auslesen vom PC. Schickt die Akku-Verwaltung `SHOW <status>`, steht ihre Bewertung im Display.
+| Bildschirm | Inhalt |
+|---|---|
+| **Countdown** | direkt nach dem Aufstecken (siehe [Automatisch auslesen](#automatisch-auslesen-beim-aufstecken)): Ring mit großer Sekundenzahl 4 → 1. Der Ring verschwindet in jeder Sekunde einmal rundherum (im Uhrzeigersinn ab 12 Uhr), dahinter bleibt eine gepunktete Spur. Unten rechts WLAN- und Bluetooth-Symbol |
+| **Lesen** | „Lese Akku“, Fortschritt groß in %, abgerundeter Balken mit laufenden Streifen |
+| **Ergebnis** | links der **Zustand in Punkten** (0–100) groß, rechts ein Schild GUT / MITTEL / SCHWACH / KRITISCH, darunter Akkutyp (ohne Baujahre), Pack-Spannung und Temperatur, Vollzyklen; unten zehn Punkte, einer je 10 Punkte Zustand |
+| **Kein Akku / Fehler** | Kreis mit „!“: „Kein Akku erkannt – Brücke richtig aufstecken“ bzw. „Lesen fehlgeschlagen“ mit dem Grund |
+| **Bereit** | vor dem ersten Lesen (z. B. an USB ohne Akku): Akku-Symbol, „Auf Akku stecken“, unten IP bzw. Name des Setup-WLANs |
+| sonst | PC-Modus (USB-Sitzung), Firmware-Update mit Balken, BOOT gehalten („WLAN löschen?“ mit Ring), Hinweis „Schlafe in … s“ bzw. „Entsperrt m:ss“ unten als Pille |
+
+- Symbole oben rechts: WLAN-Balken (verbindet: laufend), „AP“ im Einrichtungsmodus, Bluetooth-Rune wenn ein Handy verbunden ist, offenes Schloss wenn entsperrt.
+- Das Ergebnis gilt auch für Auslesen vom PC. Schickt die Akku-Verwaltung `SHOW <status>`, steht ihre Bewertung im Schild.
 - **Ohne Display** läuft die Firmware unverändert. Die Brücke sucht alle 10 s nach dem Display (Protokoll: „Display gefunden“ bzw. „Kein Display …“), `INFO` meldet `"display"`.
+- Während Countdown, Lesen und Update wird etwa 16-mal pro Sekunde neu gezeichnet, sonst 5-mal. Gesendet werden nur geänderte Zeilen.
 - Nach **2 min** ohne Nutzung wird das Display dunkel geschaltet, damit es weniger einbrennt. Im **Tiefschlaf** ist es aus (Display und Ladungspumpe, wenige µA).
-- Vorschau ohne Hardware: `./sim_bridge oled` (siehe [Tests](#tests-ohne-hardware)) gibt die Bildschirme als Text aus.
+- Vorschau ohne Hardware: `./sim_bridge oled` gibt alle Bildschirme als Text aus, `./sim_bridge oled <ordner>` als PBM-Bilder.
+
+## Automatisch auslesen beim Aufstecken
+
+Im Aufsteckgehäuse und auf der eigenen Platine wird die Brücke aus dem Akku versorgt: **Aufstecken schaltet sie ein.**
+Nach dem Einschalten (und nach dem Aufwecken mit BOOT) liest sie den Akku von selbst aus:
+
+1. **4 Sekunden Countdown** – Display: Ring mit Sekunden, LED: weiß pulsierend im Sekundentakt. In der Zeit kommen WLAN und Bluetooth hoch.
+   Ein Druck auf **BOOT** bricht ab, ebenso ein Akku-Befehl vom PC (USB) – der PC hat dann Vorrang.
+2. **Lesen** wie über die Weboberfläche (Fortschritt auf Display und LED), das Ergebnis landet im Verlauf.
+3. **Ergebnis** in Punkten auf dem Display, LED in der Ampelfarbe. Ist die Brücke mit einem Konto verknüpft und im WLAN, lädt sie es selbst hoch.
+4. **App** (Bluetooth oder WLAN): Ist sie verbunden oder verbindet sie sich danach neu, folgt sie dem Countdown und dem Lesen und zeigt das
+   Ergebnis sofort als neue Messung – mit Hochladen (angemeldet) und „Name & Gruppe“. Jede Messung hat eine `scan_id`; die App zeigt jede nur
+   einmal als neu (gemerkt im Browser). Mehrere Akkus hintereinander: Brücke umstecken, die App verbindet sich wieder und zeigt den nächsten.
+
+Nach einem Neustart aus Software (Update, Befehl, Absturz) wird nicht automatisch gelesen. Abschalten: **Gerät → Automatisch auslesen**
+(`POST /api/power` mit `autoscan=0|1`). Ohne Akku (z. B. an USB auf dem Tisch) steht nach etwa 11 s „Kein Akku erkannt“ im Display.
+`INFO` und `/api/status` melden `auto_ms` (Restzeit des Countdowns) und `scan_id` (letzte Messung); `/api/last` enthält `scan_id`
+und bei automatischen Messungen `"auto":true`.
 
 ## Status-LED (Onboard-RGB-LED)
 
@@ -86,6 +111,7 @@ nichts, ist der andere Pin der richtige.
 | Grün (dauerhaft) | Im WLAN verbunden, bereit |
 | Blau blinkend | Einrichtungsmodus (eigenes WLAN „M18-Bridge-XXXX“) |
 | Lila | Verbindet gerade mit dem WLAN |
+| Weiß pulsierend | Countdown vor dem automatischen Auslesen (nach dem Aufstecken) |
 | Gelb pulsierend | Liest den Akku aus |
 | Grün, 4 s | Auslesen erfolgreich |
 | Rot blinkend, 4 s | Auslesen fehlgeschlagen |
@@ -459,7 +485,9 @@ Die Weboberfläche hat keine Anmeldung. Jeder im selben WLAN kann den Akku ausle
 | `m18_bridge/m18_bridge.ino` | Sketch: UART, USB, WLAN, Captive Portal, mDNS/UDP-Suche, Webserver, LED, BOOT-Taste |
 | `m18_bridge/m18_proto.h` | Akku-Protokoll (Reset/Sync, Rahmen, Prüfsumme, Bitspiegelung) |
 | `m18_bridge/m18_reader.h` | Direktes Auslesen und Dekodieren, Zustandsschätzung |
-| `m18_bridge/m18_oled.h` | OLED-Anzeige: Schrift, Bildspeicher, Layout (der I²C-Treiber steht im Sketch) |
+| `m18_bridge/m18_oled.h` | OLED-Anzeige: 5×7-Schrift, Bildspeicher, Formen (Ring, abgerundete Rechtecke), Bildschirme (der I²C-Treiber steht im Sketch) |
+| `m18_bridge/m18_oled_fonts.h` | Barlow-Schriften als Bitmaps (erzeugt, nicht von Hand ändern) |
+| `tools/gen_oled_fonts.py` | erzeugt `m18_oled_fonts.h` aus den Barlow-TTF-Dateien (Pillow) |
 | `m18_bridge/m18_history.h` | Messungsspeicher (Datei pro Messung, Rotation, Übernahme-Markierung) |
 | `m18_bridge/m18_commands.h` | Textprotokoll |
 | `m18_bridge/web_ui.h` | Weboberfläche (HTML/JS im Flash, ohne Internet) |

@@ -400,6 +400,27 @@ volatile bool scanRunning = false;
 volatile bool scanResultOk = false;
 uint32_t scanDoneAt = 0;
 bool otaRunning = false;
+
+// Automatic read-out when the bridge is put on a battery. It is powered from the battery (own PCB,
+// Aufsteckgehäuse), so that is a power-on (or a wake-up from deep sleep with BOOT). A countdown
+// (display: ring with the seconds, LED: white pulse) gives contacts and battery a moment, then the
+// bridge reads by itself and stores the result; the app picks it up as a new read-out ("scan_id").
+#define AUTO_COUNTDOWN_MS 4000
+bool autoScanOn = true;                       // setting "autoscan" (web page / app, Gerät)
+uint32_t autoAt = 0;                          // millis() when the countdown ends, 0 = none
+bool autoBootReleased = false;                // BOOT let go since the countdown started (a press cancels)
+volatile bool scanIsAuto = false;             // the running/last read-out was started automatically
+uint32_t autoLeftMs() {
+  if (!autoAt) return 0;
+  int32_t d = (int32_t)(autoAt - millis());
+  return d > 0 ? (uint32_t)d : 0;
+}
+// Id of the latest read-out, unique across restarts: lets the app tell a new result from one it showed.
+String scanId() { return String((unsigned long)bootId, HEX) + "-" + String((unsigned long)proc.scanCount()); }
+String tagScan(const String& json, bool isAuto) {
+  if (!json.endsWith("}") || json.length() < 3) return json;
+  return json.substring(0, json.length() - 1) + ",\"scan_id\":\"" + scanId() + "\"" + (isAuto ? ",\"auto\":true}" : "}");
+}
 uint32_t lowHeapSince = 0;
 
 String infoExtra;
@@ -603,6 +624,7 @@ void ledLoop(uint32_t bootHeldMs) {
   if (bootHeldMs > 5000) { led(255, 0, 0); return; }                      // forgetting Wi-Fi
   if (bootHeldMs > 1500) { led(fast ? 255 : 0, 0, 0); return; }           // keep holding...
   if (otaRunning) { led(fast ? 160 : 0, 0, fast ? 255 : 0); return; }     // firmware update
+  if (autoAt) { uint8_t k = (uint8_t)(30 + autoLeftMs() % 1000 * 225 / 1000); led(k, k, k); return; }  // countdown
   if (scanRunning) { led(255, slow ? 160 : 60, 0); return; }              // reading the battery
   if (!batLink.isIdle()) { led(slow ? 200 : 40, slow ? 200 : 40, slow ? 200 : 40); return; }  // PC session
   if (resultKind && (int32_t)(resultUntil - now) > 0) {                   // result of the last read-out
@@ -730,7 +752,8 @@ void oledLoop(uint32_t bootHeldMs) {
     oledSeen = true;
     oledLastDraw = 0;
   }
-  if (oledLastDraw && now - oledLastDraw < 200) return;
+  bool moving = autoAt || scanRunning || otaRunning || bootHeldMs > 1500 || !batLink.isIdle();
+  if (oledLastDraw && now - oledLastDraw < (moving ? 60u : 200u)) return;   // animations ~16 fps
   oledLastDraw = now ? now : 1;
 
   // new read-out (web page, PC or Wi-Fi)? The buffer is written while the battery line is held.
@@ -744,11 +767,15 @@ void oledLoop(uint32_t bootHeldMs) {
   m18::OledView& v = oledView;
   if (otaRunning) v.mode = m18::OledMode::OTA;
   else if (bootHeldMs > 1500) v.mode = m18::OledMode::BOOT_HOLD;
+  else if (autoAt) v.mode = m18::OledMode::COUNTDOWN;
   else if (scanRunning) v.mode = m18::OledMode::SCANNING;
   else if (!batLink.isIdle()) v.mode = m18::OledMode::PC;
   else v.mode = m18::OledMode::IDLE;
   v.progress = reader.progressPercent();
   v.bootHeldMs = bootHeldMs;
+  v.countdownMs = autoLeftMs();
+  v.nowMs = now;
+  v.ble = bleConnected;
 
   bool sta = WiFi.status() == WL_CONNECTED;
   v.ip[0] = v.apName[0] = 0;
@@ -862,6 +889,7 @@ void loadPrefs() {
   if (!ledPinAllowed(ledPin)) ledPin = DEFAULT_LED_PIN;
   ledBright = (uint8_t)prefs.getInt("ledbright", 40);
   sleepMin = (uint32_t)prefs.getInt("sleepmin", 30);
+  autoScanOn = prefs.getInt("autoscan", 1) != 0;
   webPass = prefs.getString("webpass", "");
   cloudUrl = prefs.getString("cloud_url", "");
   cloudKey = prefs.getString("cloud_key", "");
@@ -1051,7 +1079,8 @@ void updateInfo() {
               ",\"sleep_min\":" + String((unsigned long)sleepMin) + ",\"sleep_in_s\":" + String((long)sleepInSeconds()) +
               ",\"brownouts\":" + String((unsigned long)brownouts) + ",\"tx_low\":" + (lowTxPower ? "true" : "false") +
               ",\"ble\":\"" + (bleOn ? apName : String("")) + "\",\"ble_connected\":" + (bleConnected ? "true" : "false") +
-              ",\"cloud\":" + (cloudConfigured() ? "true" : "false");
+              ",\"cloud\":" + (cloudConfigured() ? "true" : "false") + ",\"autoscan\":" + (autoScanOn ? "true" : "false") +
+              ",\"auto_ms\":" + String((unsigned long)autoLeftMs()) + ",\"scan_id\":\"" + scanId() + "\"";
 #if defined(PIN_OLED_SDA)
   infoExtra += String(",\"display\":\"") + (oledDrv.present ? "ssd1306" : "none") + "\"";
 #endif
@@ -1359,13 +1388,18 @@ String runCommandInner(const String& lineIn, bool physical) {
   }
   updateInfo();
   bool battery = isBatteryCommand(up);
+  if (battery && autoAt) {                      // the PC (or a script) takes over the battery line
+    autoAt = 0;
+    ev("SYS", 0, "Automatisches Auslesen abgebrochen: Befehl über %s", cmdSource.c_str());
+  }
   if (battery && !lockBattery(BUSY_WAIT_MS)) return "ERR BUSY (Akku wird gerade ausgelesen)";
   bool scan = up.startsWith("SCAN");
-  if (scan) { scanRunning = true; scanLoc = ""; scanComment = ""; }
+  if (scan) { scanRunning = true; scanIsAuto = false; scanLoc = ""; scanComment = ""; }
   std::string reply = proc.handle(line.c_str());
   if (scan) {
+    String tagged = tagScan(String(proc.lastScanJson()), false);
     xSemaphoreTake(stateMutex, portMAX_DELAY);
-    lastScan = proc.lastScanJson();
+    lastScan = tagged;
     xSemaphoreGive(stateMutex);
     scanResultOk = reader.ok();
     scanDoneAt = millis();
@@ -1384,6 +1418,7 @@ void scanTask(void*) {
     uint32_t id = proc.scan();                   // reads, decodes and stores in the history
     result = proc.lastScanJson();
     if (id) result = result.substring(0, result.length() - 1) + ",\"history_id\":" + String(id) + "}";
+    result = tagScan(result, scanIsAuto);
     unlockBattery();
   } else {
     result = "{\"ok\":false,\"error\":\"Akku-Leitung belegt (PC liest gerade)\"}";
@@ -1399,9 +1434,11 @@ void scanTask(void*) {
   vTaskDelete(nullptr);
 }
 
-bool startScan() {
+bool startScan(bool isAuto = false) {
   if (scanRunning || otaRunning) return false;
   scanRunning = true;
+  scanIsAuto = isAuto;
+  autoAt = 0;                                    // a read-out asked for now replaces the countdown
   if (xTaskCreatePinnedToCore(scanTask, "m18scan", 8192, nullptr, 1, nullptr, 1) != pdPASS) {
     scanRunning = false;
     return false;
@@ -1664,7 +1701,8 @@ int apiHandle(const char* method, const String& path, ApiArgs& a, bool allowed, 
   if (path == "/api/status") {
     out = String("{\"reading\":") + (scanRunning ? "true" : "false") + ",\"progress\":" +
           String(scanRunning ? reader.progressPercent() : 100) + ",\"done_ms_ago\":" +
-          String(scanDoneAt ? millis() - scanDoneAt : 0) + "}";
+          String(scanDoneAt ? millis() - scanDoneAt : 0) + ",\"auto_ms\":" + String((unsigned long)autoLeftMs()) +
+          ",\"scan_id\":\"" + scanId() + "\"}";
     return 200;
   }
   if (path == "/api/last") {
@@ -1739,11 +1777,20 @@ int apiHandle(const char* method, const String& path, ApiArgs& a, bool allowed, 
     out = "{\"ok\":true}";
     return 200;
   }
-  if (path == "/api/power") {
-    long m = a.get("sleep_min").toInt();
-    if (m < 0 || m > 1440) { out = "{\"ok\":false,\"error\":\"0–1440 Minuten\"}"; return 400; }
-    sleepMin = (uint32_t)m;
-    saveSleep();
+  if (path == "/api/power") {                  // sleep_min=<0..1440> and/or autoscan=0|1
+    if (a.has("sleep_min")) {
+      long m = a.get("sleep_min").toInt();
+      if (m < 0 || m > 1440) { out = "{\"ok\":false,\"error\":\"0–1440 Minuten\"}"; return 400; }
+      sleepMin = (uint32_t)m;
+      saveSleep();
+    }
+    if (a.has("autoscan")) {
+      autoScanOn = a.get("autoscan") != "0";
+      prefs.begin("m18", false);
+      prefs.putInt("autoscan", autoScanOn ? 1 : 0);
+      prefs.end();
+      ev("SYS", 0, "Automatisch auslesen beim Aufstecken: %s", autoScanOn ? "an" : "aus");
+    }
     out = "{\"ok\":true}";
     return 200;
   }
@@ -2031,6 +2078,12 @@ void setup() {
   cloudSetup();
   setupWatchdog();
   enableLoopWDT();                              // loop() must come back within the watchdog timeout
+  esp_reset_reason_t why = esp_reset_reason();
+  if (autoScanOn && (why == ESP_RST_POWERON || why == ESP_RST_DEEPSLEEP)) {   // put on a battery / woken up
+    autoAt = millis() + AUTO_COUNTDOWN_MS;
+    if (!autoAt) autoAt = 1;
+    ev("SYS", 0, "Automatisches Auslesen in %u s", (unsigned)(AUTO_COUNTDOWN_MS / 1000));
+  }
   logf("\nM18BRIDGE READY %s host=%s.local ip=%s reset=%s\n", M18BRIDGE_VERSION, hostName.c_str(),
                 ipString().c_str(), resetReason());
 }
@@ -2080,6 +2133,20 @@ void loop() {
       unlockUntil = millis() + UNLOCK_MS;
       noteActivity();
       logf("Einstellungen 2 Minuten entsperrt\n");
+    }
+  }
+
+  // Automatic read-out after power-on: count down, then read. A BOOT press cancels it.
+  if (autoAt) {
+    if (!held) autoBootReleased = true;
+    else if (autoBootReleased && held > 50) { autoAt = 0; ev("SYS", 0, "Automatisches Auslesen abgebrochen (BOOT-Taste)"); }
+    if (autoAt && !autoLeftMs()) {
+      autoAt = 0;
+      bool idleLine = false;
+      if (xSemaphoreTake(batMutex, 0) == pdTRUE) { idleLine = batLink.isIdle(); xSemaphoreGive(batMutex); }
+      scanLoc = "";
+      scanComment = "";
+      if (idleLine && startScan(true)) ev("SYS", 0, "Automatisches Auslesen gestartet");
     }
   }
 
