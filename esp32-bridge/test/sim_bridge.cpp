@@ -264,7 +264,21 @@ int selftest() {
     expect(sc.find("Wecken 1/3: keine Antwort auf Sync") != std::string::npos ? "trace: wake-up" : sc.substr(0, 400), "trace: wake-up");
     expect(sc.find("Versuch 1 fehlgeschlagen: Akku antwortet nicht") != std::string::npos ? "trace: attempt 1" : "no attempt trace", "trace: attempt 1");
     expect(sc.find("Fertig: Typ 306 Nr. 412877, 32/32") != std::string::npos ? "trace: done" : "no done trace", "trace: done");
+    expect(!r6.noReply() ? "retry: battery" : "retry: no reply", "retry: battery");
   }
+  {  // nothing on the contacts (bridge on USB only): "no reply" - an automatic read-out then stays quiet
+    SimBattery b7;
+    b7.failResets = 1000;
+    m18::Link l7(b7);
+    m18::Reader r7(l7, b7);
+    m18::CommandProcessor p7(l7, r7);
+    std::string sc = run(p7, "SCAN");
+    expect(r7.noReply() ? "no battery: no reply" : sc.substr(0, 120), "no battery: no reply");
+    expect(m18::oledNoBattery(m18::parseOledScan(p7.lastScanJson())) ? "no battery: oled" : p7.lastScanJson(), "no battery: oled");
+  }
+  // a battery that answered but could not be read stays a read error, also after an automatic read-out
+  expect(!m18::oledNoBattery(m18::parseOledScan("{\"ok\":false,\"error\":\"Seriennummer nicht lesbar\"}")) ? "read error" : "none",
+         "read error");
   for (int mode = 1; mode <= 2; mode++) {  // older 5Ah pack: 13 Forge blocks rejected / ignored
     SimBattery b5;
     b5.oldPack = mode;

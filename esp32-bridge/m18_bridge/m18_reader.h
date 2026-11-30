@@ -137,8 +137,10 @@ class Reader {
     retries_ = 0;
     cksumMismatch_ = 0;
     error_ = nullptr;
+    noReply_ = false;
     progress_ = 0;
     if (!resetWithRetry()) {
+      noReply_ = true;
       fail("Akku antwortet nicht (kein Sync) – Akku aufgesteckt, Verkabelung J1/J2/B- ok?", t0);
       return 0;
     }
@@ -213,6 +215,8 @@ class Reader {
   int progressPercent() const { return progress_ * 100 / (2 * NUM_BLOCKS); }
 
   bool ok() const { return ok_; }
+  // The read-out failed because nothing answered the wake-up (no battery on the contacts).
+  bool noReply() const { return !ok_ && noReply_; }
   const Memory& memory() const { return mem_; }
 
   // Writes the decoded read-out as JSON. `now` = unix time (0 = use the battery clock).
@@ -510,6 +514,7 @@ class Reader {
   Port& port_;
   Memory mem_;
   bool ok_ = false;
+  bool noReply_ = false;         // last attempt: no answer to the wake-up at all
   int answered_ = 0;
   int unsupported_ = 0;          // blocks this pack does not have (e.g. Forge registers on a 5Ah XC)
   int retries_ = 0;

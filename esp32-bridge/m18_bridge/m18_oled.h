@@ -305,6 +305,10 @@ inline OledScan parseOledScan(const char* json) {
   if (oled_detail::num(json, "cycles", v)) s.cycles = v;
   return s;
 }
+// A failed read-out where nothing answered: no battery on the contacts.
+inline bool oledNoBattery(const OledScan& s) {
+  return s.valid && !s.ok && (strstr(s.error, "antwortet nicht") || strstr(s.error, "Sync"));
+}
 
 // --------------------------------------------------------------- screen
 // COUNTDOWN: the bridge was just put on a battery (power-on) and reads it in a few seconds.
@@ -541,7 +545,7 @@ inline void renderOled(OledCanvas& c, const OledView& v) {
   }
 
   if (!v.scan.ok) {                                          // last read-out failed
-    bool none = strstr(v.scan.error, "antwortet nicht") || strstr(v.scan.error, "Sync");
+    bool none = oledNoBattery(v.scan);
     c.fillCircle(7.5f, 7.5f, 7.6f);                          // "!" in a filled circle, rows 0-15
     c.fillRect(7, 3, 2, 6, false);
     c.fillRect(7, 11, 2, 2, false);

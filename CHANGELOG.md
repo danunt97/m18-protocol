@@ -9,6 +9,10 @@
 - **Countdown und „WLAN löschen?“:** Titel gelb, Ring mit Sekundenzahl im blauen Teil, daneben „Abbrechen: BOOT drücken“.
 - **Kein Akku / Lesefehler:** Symbol und Titel gelb, Hinweis bzw. Fehlermeldung darunter auf bis zu vier Zeilen.
 - Überschriften sitzen mittig im gelben Band; das Schild ist 16 statt 17 Pixel hoch (die unterste Zeile war blau).
+- **Ohne Akku eingeschaltet** (nur USB, z. B. auf dem Tisch): Findet das automatische Auslesen nach dem Countdown keinen Akku, bleibt das
+  Display bei „Bereit – Auf Akku stecken“ statt „Kein Akku erkannt“, die LED leuchtet nicht rot, und `/api/last` behält die letzte Messung
+  (die App meldet keinen Fehler). Im Ereignislog steht „Automatisches Auslesen: kein Akku aufgesteckt“. Beim Auslesen per Knopf, App oder PC
+  bleibt die Meldung „Kein Akku“.
 
 ## 1.15 – Aufstecken, Countdown, Ergebnis: neue OLED-Anzeige und automatisches Auslesen
 - **Automatisch auslesen beim Aufstecken:** Die Brücke wird aus dem Akku versorgt, Aufstecken schaltet sie ein. Nach dem Einschalten

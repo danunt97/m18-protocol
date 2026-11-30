@@ -425,6 +425,9 @@ bool autoScanOn = true;                       // setting "autoscan" (web page / 
 uint32_t autoAt = 0;                          // millis() when the countdown ends, 0 = none
 bool autoBootReleased = false;                // BOOT let go since the countdown started (a press cancels)
 volatile bool scanIsAuto = false;             // the running/last read-out was started automatically
+// Powered from USB only, the bridge also counts down and reads at power-on - and finds no battery. Such an
+// automatic read-out is no result: display stays at "Bereit", no red LED, /api/last and the app keep the old one.
+volatile uint32_t autoNoBatteryScanNo = 0;    // proc.scanCount() of the last such read-out
 uint32_t autoLeftMs() {
   if (!autoAt) return 0;
   int32_t d = (int32_t)(autoAt - millis());
@@ -778,7 +781,7 @@ void oledLoop(uint32_t bootHeldMs) {
   // new read-out (web page, PC or Wi-Fi)? The buffer is written while the battery line is held.
   if (proc.scanCount() != oledScanNo && xSemaphoreTake(batMutex, 0) == pdTRUE) {
     oledScanNo = proc.scanCount();
-    oledView.scan = m18::parseOledScan(proc.lastScanJson());
+    if (oledScanNo != autoNoBatteryScanNo) oledView.scan = m18::parseOledScan(proc.lastScanJson());
     xSemaphoreGive(batMutex);
   }
 
@@ -1431,8 +1434,11 @@ String runCommandInner(const String& lineIn, bool physical) {
 // Web read-out runs in its own task so the web server, LED and USB stay responsive.
 void scanTask(void*) {
   String result;
+  bool noBattery = false;
   if (lockBattery(BUSY_WAIT_MS)) {
     uint32_t id = proc.scan();                   // reads, decodes and stores in the history
+    noBattery = scanIsAuto && reader.noReply();  // set before the unlock: the display reads it under the same lock
+    if (noBattery) autoNoBatteryScanNo = proc.scanCount();
     result = proc.lastScanJson();
     if (id) result = result.substring(0, result.length() - 1) + ",\"history_id\":" + String(id) + "}";
     result = tagScan(result, scanIsAuto);
@@ -1440,13 +1446,17 @@ void scanTask(void*) {
   } else {
     result = "{\"ok\":false,\"error\":\"Akku-Leitung belegt (PC liest gerade)\"}";
   }
-  xSemaphoreTake(stateMutex, portMAX_DELAY);
-  lastScan = result;
-  xSemaphoreGive(stateMutex);
+  if (noBattery) {
+    ev("SYS", 0, "Automatisches Auslesen: kein Akku aufgesteckt (Strom nur über USB?) - bleibt bei „Bereit“");
+  } else {
+    xSemaphoreTake(stateMutex, portMAX_DELAY);
+    lastScan = result;
+    xSemaphoreGive(stateMutex);
+  }
   scanResultOk = reader.ok();
   scanDoneAt = millis();
   cloudKick();
-  showScanResult(result, reader.ok());
+  if (!noBattery) showScanResult(result, reader.ok());
   noteActivity();                                // result stays bright on the display, sleep timer restarts
   scanRunning = false;
   vTaskDelete(nullptr);

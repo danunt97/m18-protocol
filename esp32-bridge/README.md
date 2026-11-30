@@ -74,7 +74,7 @@ sieht es genauso aus, nur ohne Farbwechsel.
 | **Countdown** | direkt nach dem Aufstecken (siehe [Automatisch auslesen](#automatisch-auslesen-beim-aufstecken)): oben „Akku auslesen“, darunter ein Ring mit großer Sekundenzahl 4 → 1. Der Ring verschwindet in jeder Sekunde einmal rundherum (im Uhrzeigersinn ab 12 Uhr), dahinter bleibt eine gepunktete Spur. Rechts „Abbrechen: BOOT drücken“, unten rechts WLAN- und Bluetooth-Symbol |
 | **Lesen** | „Lese Akku“, Fortschritt groß in %, abgerundeter Balken mit laufenden Streifen |
 | **Ergebnis** | oben der **Zustand in Punkten** („36/100“) und ein Schild GUT / MITTEL / SCHWACH / KRITISCH / UNBEKANNT, darunter Akkutyp (ohne Baujahre) und Temperatur, Pack-Spannung und Vollzyklen; unten zehn Punkte, einer je 10 Punkte Zustand |
-| **Kein Akku / Fehler** | oben Kreis mit „!“ und „Kein Akku“ bzw. „Lesefehler“, darunter „Brücke richtig auf den Akku stecken.“ bzw. der Grund |
+| **Kein Akku / Fehler** | oben Kreis mit „!“ und „Kein Akku“ bzw. „Lesefehler“, darunter „Brücke richtig auf den Akku stecken.“ bzw. der Grund. „Kein Akku“ nur beim Auslesen per Knopf, App oder PC – das automatische Auslesen nach dem Einschalten bleibt ohne Akku still bei „Bereit“ |
 | **Bereit** | vor dem ersten Lesen (z. B. an USB ohne Akku): Akku-Symbol, „Auf Akku stecken“, unten IP bzw. Name des Setup-WLANs |
 | sonst | PC-Modus (USB-Sitzung), Firmware-Update mit Balken, BOOT gehalten („WLAN löschen?“ mit Ring), Hinweis „Schlafe in … s“ bzw. „Entsperrt m:ss“ unten als Pille |
 
@@ -101,7 +101,8 @@ höchstens zweimal) liest sie den Akku von selbst aus:
    einmal als neu (gemerkt im Browser). Mehrere Akkus hintereinander: Brücke umstecken, die App verbindet sich wieder und zeigt den nächsten.
 
 Nach einem Neustart aus Software (Update, Befehl, Absturz) oder über USB vom PC wird nicht automatisch gelesen. Abschalten: **Gerät → Automatisch auslesen**
-(`POST /api/power` mit `autoscan=0|1`). Ohne Akku (z. B. an USB auf dem Tisch) steht nach etwa 11 s „Kein Akku erkannt“ im Display.
+(`POST /api/power` mit `autoscan=0|1`). Ohne Akku (z. B. an USB auf dem Tisch) findet das automatische Auslesen nichts: Das Display
+bleibt bei „Bereit“, die LED wird nicht rot und `/api/last` behält die letzte Messung (Ereignislog: „kein Akku aufgesteckt“).
 `INFO` und `/api/status` melden `auto_ms` (Restzeit des Countdowns) und `scan_id` (letzte Messung); `/api/last` enthält `scan_id`
 und bei automatischen Messungen `"auto":true`.
 

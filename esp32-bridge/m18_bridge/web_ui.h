@@ -377,7 +377,8 @@ function handleRead(d,agoMs){
   $("#comment").value="";info();
   return ok;}
 /* Follows a pending (countdown) or running read-out on the bridge until its result is there.
-   startId = scan_id before it started: if it is still the same at the end, nothing was read (countdown cancelled). */
+   startId = scan_id before it started: if it is still the same at the end, nothing was read (countdown cancelled,
+   or the automatic read-out found no battery - the bridge then keeps the old result). */
 async function follow(startId){if(FOLLOW)return false;FOLLOW=true;
   const b=$("#readbtn"),pg=$("#prog");b.disabled=true;pg.hidden=false;pg.firstChild.style.width="0%";let ok=false,ago=0;
   try{for(let i=0;i<300;i++){let st;try{st=await j("/api/status");}catch(e){await sleep(800);continue;}
@@ -387,7 +388,7 @@ async function follow(startId){if(FOLLOW)return false;FOLLOW=true;
       await sleep(400);}
     const d=await j("/api/last");
     if(startId!==undefined&&d&&(d.scan_id===startId||(!d.scan_id&&d.ok===undefined))){
-      $("#readhint").textContent="Auslesen abgebrochen (BOOT-Taste oder PC). Auf „Akku auslesen“ tippen, um es nochmal zu versuchen.";}
+      $("#readhint").textContent="Nichts ausgelesen: abgebrochen (BOOT-Taste oder PC) oder kein Akku aufgesteckt. Auf „Akku auslesen“ tippen, um es nochmal zu versuchen.";}
     else ok=handleRead(d,ago);}
   catch(e){$("#result").innerHTML=`<div class="card"><div class="box err">Keine Antwort vom Gerät.</div></div>`;}
   finally{FOLLOW=false;b.disabled=false;NEXT=ok||NEXT;b.textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";pg.hidden=true;}
@@ -396,7 +397,7 @@ async function follow(startId){if(FOLLOW)return false;FOLLOW=true;
 async function autoCheck(){if(FOLLOW||WAITING||!INFO)return false;
   if(INFO.auto_ms>0||(INFO.reading&&INFO.scan_id!==undefined)){tab("akku");follow(INFO.scan_id);return true;}
   if(freshId(INFO.scan_id)){let d,st;try{[d,st]=await Promise.all([j("/api/last"),j("/api/status")]);}catch(e){return false;}
-    if(!d||!freshId(d.scan_id))return false;
+    if(!d||!freshId(d.scan_id)){if(d)markSeen(INFO.scan_id);return false;}  /* no result kept (automatic read-out without battery) */
     tab("akku");NEXT=!!d.ok||NEXT;$("#readbtn").textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";
     handleRead(d,st&&st.done_ms_ago||0);return true;}
   return false;}
