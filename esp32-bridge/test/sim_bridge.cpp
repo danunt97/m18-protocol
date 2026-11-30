@@ -22,6 +22,7 @@
 #include "m18_commands.h"
 #include "m18_blewire.h"
 #include "m18_oled.h"
+#include "m18_ota.h"
 
 using m18::rev8;
 
@@ -427,7 +428,7 @@ int selftest() {
     m18::OledCanvas c;
     m18::OledView v;
     v.wifi = m18::OledWifi::CONNECTED; v.rssi = -55; strcpy(v.ip, "192.168.178.42");
-    v.scan = os; v.ageS = 300;
+    v.scan = os;
     m18::renderOled(c, v);
     int lit = 0;
     for (uint8_t b : c.fb) lit += __builtin_popcount(b);
@@ -457,6 +458,23 @@ int selftest() {
       for (uint8_t b : r2.fb) n2 += __builtin_popcount(b);
       expect(n1 > 600 && n2 < 60 ? "ring" : std::to_string(n1) + "/" + std::to_string(n2), "ring");
     }
+  }
+
+  {  // firmware update check: board marker found in any chunking, also split across chunks
+    std::string img(5000, '\x01');
+    img += "key \"board\":\" (in code)";                        // the search key itself is in the image too
+    img += std::string(3000, '\xff') + "\",\"build\":\"x\",\"board\":\"supermini\",\"led_pin\":48" + std::string(7000, '\0');
+    bool allOk = true;
+    for (size_t chunk : {(size_t)1, (size_t)2, (size_t)7, (size_t)13, (size_t)1436, (size_t)100000}) {
+      m18::BoardScan b;
+      for (size_t o = 0; o < img.size(); o += chunk)
+        b.feed((const uint8_t*)img.data() + o, std::min(chunk, img.size() - o));
+      if (std::string(b.found) != "supermini") allOk = false;
+    }
+    m18::BoardScan none;
+    std::string junk(20000, 'a');
+    none.feed((const uint8_t*)junk.data(), junk.size());
+    expect(allOk && !none.found[0] ? "ota board" : "ota board bad", "ota board");
   }
 
   bat.present = false;                                                   // battery unplugged
@@ -545,9 +563,10 @@ int oledDemo(const char* dir) {
   v.mode = m18::OledMode::SCANNING; v.progress = 8; v.nowMs = 100; out("Lesen 8 %", v);
   v.progress = 63; v.nowMs = 300; out("Lesen 63 %", v);
   v.mode = m18::OledMode::IDLE;
-  v.scan = good; v.ageS = 2; out("Ergebnis", v);
+  v.scan = good; out("Ergebnis", v);
   m18::OledScan s2 = good; s2.health = 100; std::strcpy(s2.status, "good"); std::strcpy(s2.model, "12Ah HO"); s2.packV = 20.6f; v.scan = s2; out("Ergebnis 100", v);
   s2.health = 71; std::strcpy(s2.status, "watch"); std::strcpy(s2.model, "5Ah XC (2019-2021)"); s2.packV = 18.42f; s2.tempC = 23; s2.haveTemp = true; v.scan = s2; out("Ergebnis mittel", v);
+  m18::OledScan s3 = good; s3.health = -1; std::strcpy(s3.status, "unknown"); s3.cycles = -1; v.scan = s3; out("Ergebnis ohne Bewertung", v);
   s2.health = 38; std::strcpy(s2.status, "weak"); std::strcpy(s2.model, "8Ah Forge"); s2.packV = 17.1f; v.scan = s2; out("Ergebnis schwach", v);
   v.sleepInS = 42; out("Ergebnis + Tiefschlaf gleich", v); v.sleepInS = -1;
   v.scan = none; out("Kein Akku", v);

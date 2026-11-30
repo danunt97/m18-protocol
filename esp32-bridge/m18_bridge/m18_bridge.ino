@@ -34,7 +34,9 @@
 #include <Update.h>
 #include <FS.h>
 #include <FFat.h>
-#include <LittleFS.h>
+#if !defined(BOARD_SUPERMINI)
+#include <LittleFS.h>                            // SuperMini: fixed partitions.csv with FAT, saves ~28 KB
+#endif
 #include <sys/time.h>
 #include <esp_system.h>
 #include <driver/uart.h>
@@ -53,7 +55,8 @@
 #include "m18_blewire.h"
 #include "supabase_ca.h"
 #include "m18_oled.h"
-#include "web_ui.h"
+#include "m18_ota.h"
+#include "web_ui_gz.h"                          // the web page (web_ui.h) gzip-compressed, see tools/gen_app.py
 
 #define FW_BUILD __DATE__ " " __TIME__
 
@@ -271,7 +274,9 @@ class FsStorage : public m18::Storage {
   const char* kind = "none";
   bool mount() {
     if (FFat.begin(true)) { fs_ = &FFat; fat_ = true; kind = "FAT"; return true; }
+#if !defined(BOARD_SUPERMINI)
     if (LittleFS.begin(true)) { fs_ = &LittleFS; fat_ = false; kind = "LittleFS"; return true; }
+#endif
     return false;
   }
   bool ok() override { return fs_ != nullptr; }
@@ -318,11 +323,19 @@ class FsStorage : public m18::Storage {
   bool rename(const std::string& a, const std::string& b) override { return fs_->rename(a.c_str(), b.c_str()); }
   uint64_t freeBytes() override {
     if (!fs_) return 0;
+#if defined(BOARD_SUPERMINI)
+    return (uint64_t)FFat.freeBytes();
+#else
     return fat_ ? (uint64_t)FFat.freeBytes() : (uint64_t)(LittleFS.totalBytes() - LittleFS.usedBytes());
+#endif
   }
   uint64_t totalBytes() override {
     if (!fs_) return 0;
+#if defined(BOARD_SUPERMINI)
+    return (uint64_t)FFat.totalBytes();
+#else
     return fat_ ? (uint64_t)FFat.totalBytes() : (uint64_t)LittleFS.totalBytes();
+#endif
   }
  private:
   fs::FS* fs_ = nullptr;
@@ -400,6 +413,8 @@ volatile bool scanRunning = false;
 volatile bool scanResultOk = false;
 uint32_t scanDoneAt = 0;
 bool otaRunning = false;
+String otaError;                               // reason a firmware update was refused
+m18::BoardScan otaBoard;                       // which board an uploaded image is for (m18_ota.h)
 
 // Automatic read-out when the bridge is put on a battery. It is powered from the battery (own PCB,
 // Aufsteckgehäuse), so that is a power-on (or a wake-up from deep sleep with BOOT). A countdown
@@ -494,7 +509,7 @@ uint32_t lastLedRgb = 0xFFFFFFFF, lastLedWrite = 0;
 // Result of the last read-out on the LED for RESULT_SHOW_MS: green = good, yellow = watch,
 // red = weak/critical, red blinking = read-out failed. Also used for read-outs started by the
 // PC (it sends "SHOW <status>" after evaluating the reading against its database).
-enum ResultKind : uint8_t { RES_NONE = 0, RES_GOOD, RES_WATCH, RES_WEAK, RES_FAIL };
+enum ResultKind : uint8_t { RES_NONE = 0, RES_GOOD, RES_WATCH, RES_WEAK, RES_FAIL, RES_UNKNOWN };
 uint8_t resultKind = RES_NONE;
 uint32_t resultUntil = 0;
 uint32_t resultScanNo = 0;             // display: read-out the last result belongs to (proc.scanCount())
@@ -511,13 +526,15 @@ uint8_t resultFromStatus(const String& st) {
   if (st == "watch") return RES_WATCH;
   if (st == "weak" || st == "critical") return RES_WEAK;
   if (st == "fail") return RES_FAIL;
+  if (st == "unknown") return RES_UNKNOWN;
   return RES_NONE;
 }
 void showScanResult(const String& json, bool ok) {
   if (!ok) { showResult(RES_FAIL); return; }
   int p = json.indexOf("\"status\":\"");
   String st = p >= 0 ? json.substring(p + 10, json.indexOf('"', p + 10)) : String("");
-  bool lowCell = json.indexOf("tiefentladen") >= 0;          // warning: cell < 2.5 V
+  // a cell below 2.5 V right now (warning) - not "N× tiefentladen geladen" from the history in health_parts
+  bool lowCell = json.indexOf("Zelle unter 2,5 V") >= 0;
   uint8_t k = resultFromStatus(st);
   if (lowCell) k = RES_WEAK;
   showResult(k ? k : (uint8_t)RES_GOOD);
@@ -632,6 +649,7 @@ void ledLoop(uint32_t bootHeldMs) {
       case RES_GOOD: led(0, 255, 0); break;
       case RES_WATCH: led(255, 150, 0); break;
       case RES_WEAK: led(255, 0, 0); break;
+      case RES_UNKNOWN: led(140, 140, 140); break;                        // read, but no rating possible
       default: led(fast ? 255 : 0, 0, 0);
     }
     return;
@@ -724,7 +742,7 @@ class OledDriver {
 OledDriver oledDrv;
 m18::OledCanvas oledCanvas;
 m18::OledView oledView;
-uint32_t oledScanNo = 0, oledScanAt = 0, oledLastProbe = 0, oledLastDraw = 0;
+uint32_t oledScanNo = 0, oledLastProbe = 0, oledLastDraw = 0;
 bool oledSeen = false, oledNoneLogged = false;
 #define OLED_DIM_MS 120000             // dim after 2 min without use (less OLED burn-in)
 
@@ -734,6 +752,7 @@ static const char* verdictName(uint8_t k) {
     case RES_WATCH: return "watch";
     case RES_WEAK: return "weak";
     case RES_FAIL: return "fail";
+    case RES_UNKNOWN: return "unknown";
   }
   return nullptr;
 }
@@ -761,7 +780,6 @@ void oledLoop(uint32_t bootHeldMs) {
     oledScanNo = proc.scanCount();
     oledView.scan = m18::parseOledScan(proc.lastScanJson());
     xSemaphoreGive(batMutex);
-    oledScanAt = now;
   }
 
   m18::OledView& v = oledView;
@@ -793,7 +811,6 @@ void oledLoop(uint32_t bootHeldMs) {
   if (wstate == WState::CONNECTING && !sta) v.wifi = m18::OledWifi::CONNECTING;
 
   v.verdict = (oledScanNo && resultScanNo == oledScanNo) ? verdictName(resultScanKind) : nullptr;
-  v.ageS = oledScanNo ? (long)((now - oledScanAt) / 1000) : -1;
   v.unlockS = (unlockUntil && (int32_t)(unlockUntil - now) > 0) ? (int)((unlockUntil - now) / 1000) : 0;
   v.sleepInS = sleepInSeconds();
 
@@ -1430,6 +1447,7 @@ void scanTask(void*) {
   scanDoneAt = millis();
   cloudKick();
   showScanResult(result, reader.ok());
+  noteActivity();                                // result stays bright on the display, sleep timer restarts
   scanRunning = false;
   vTaskDelete(nullptr);
 }
@@ -1439,6 +1457,7 @@ bool startScan(bool isAuto = false) {
   scanRunning = true;
   scanIsAuto = isAuto;
   autoAt = 0;                                    // a read-out asked for now replaces the countdown
+  noteActivity();
   if (xTaskCreatePinnedToCore(scanTask, "m18scan", 8192, nullptr, 1, nullptr, 1) != pdPASS) {
     scanRunning = false;
     return false;
@@ -1858,7 +1877,8 @@ void setupHttp() {
     if (captiveRedirect()) return;
     if (!authOk()) return;
     server.sendHeader("Cache-Control", "no-store");
-    server.send_P(200, "text/html; charset=utf-8", WEB_UI);
+    server.sendHeader("Content-Encoding", "gzip");  // every browser unpacks it; 35 instead of 107 KB in flash
+    server.send_P(200, "text/html; charset=utf-8", (const char*)WEB_UI_GZ, sizeof(WEB_UI_GZ));
   });
   server.on("/cmd", HTTP_POST, guarded([]() {
     String body = server.arg("plain"), out;
@@ -1879,27 +1899,44 @@ void setupHttp() {
   server.on("/api/update", HTTP_POST, []() {
     if (!authOk()) return;
     if (!settingsAllowed()) { requireSettings(); return; }
-    bool ok = !Update.hasError();
-    sendJson(ok ? String("{\"ok\":true}") : String("{\"ok\":false,\"error\":\"") + jsonEsc(Update.errorString()) + "\"}",
-             ok ? 200 : 500);
+    bool ok = !Update.hasError() && otaError.isEmpty();
+    String err = otaError.length() ? otaError : String(Update.errorString());
+    sendJson(ok ? String("{\"ok\":true}") : String("{\"ok\":false,\"error\":\"") + jsonEsc(err) + "\"}", ok ? 200 : 500);
     otaRunning = false;
     if (ok) { delay(800); restartNow("Firmware-Update installiert"); }
-    else ev("SYS", 2, "Firmware-Update fehlgeschlagen: %s", Update.errorString());
+    else ev("SYS", 2, "Firmware-Update fehlgeschlagen: %s", err.c_str());
   }, []() {
     HTTPUpload& up = server.upload();
     if (!settingsAllowed() || (webPass.length() && !server.authenticate("m18", webPass.c_str()))) return;
     if (up.status == UPLOAD_FILE_START) {
-      if (scanRunning || !lockBattery(2000)) { Update.abort(); return; }
+      otaError = "";
+      otaBoard.reset();
+      if (scanRunning || !lockBattery(2000)) {      // was reported as success before and restarted for nothing
+        otaError = "Akku wird gerade ausgelesen – Update gleich nochmal starten.";
+        Update.abort();
+        return;
+      }
       batLink.idle();                              // J2 low during the update
       unlockBattery();
       otaRunning = true;
+      autoAt = 0;
       ev("SYS", 0, "Firmware-Update gestartet: %s (von %s)", up.filename.c_str(), server.client().remoteIP().toString().c_str());
-      Update.begin(UPDATE_SIZE_UNKNOWN);
+      if (!Update.begin(UPDATE_SIZE_UNKNOWN)) otaError = String("Update nicht möglich: ") + Update.errorString();
     } else if (up.status == UPLOAD_FILE_WRITE) {
-      if (Update.isRunning()) Update.write(up.buf, up.currentSize);
+      otaBoard.feed(up.buf, up.currentSize);
+      if (Update.isRunning() && Update.write(up.buf, up.currentSize) != up.currentSize && otaError.isEmpty())
+        otaError = String("Schreiben fehlgeschlagen: ") + Update.errorString() + " (Datei zu groß für dieses Board?)";
       feedWdt();
     } else if (up.status == UPLOAD_FILE_END) {
-      if (Update.isRunning()) Update.end(true);
+      // Every image of this firmware contains "board":"<name>" (INFO). Another board's image would run
+      // with the wrong pins - refuse it. Images without the marker (not this firmware) are refused too.
+      if (otaError.isEmpty() && otaBoard.found[0] && strcmp(otaBoard.found, BOARD_NAME))
+        otaError = String("Falsche Firmware: Die Datei ist für ") + (strcmp(otaBoard.found, "supermini") ? "das DevKitC" : "den SuperMini") +
+                   ", diese Brücke ist " + (strcmp(BOARD_NAME, "supermini") ? "ein DevKitC" : "ein SuperMini") + ".";
+      else if (otaError.isEmpty() && !otaBoard.found[0])
+        otaError = "Keine Akkuscan-Firmware (Kennung fehlt) – bitte die Update-Datei aus dem Web-Flasher nehmen.";
+      if (otaError.length()) Update.abort();
+      else if (Update.isRunning()) Update.end(true);
     } else if (up.status == UPLOAD_FILE_ABORTED) {
       Update.abort();
       otaRunning = false;
@@ -1997,11 +2034,6 @@ void setup() {
 #endif
 #if defined(PIN_RGB_R)
   rgbBegin();
-  for (int i = 0; i < 3; i++) {                 // power-on test: red, green, blue (also on the WS2812)
-    ledWrite(DEFAULT_LED_PIN, i == 0 ? 60 : 0, i == 1 ? 60 : 0, i == 2 ? 60 : 0);
-    delay(250);
-  }
-  ledWrite(DEFAULT_LED_PIN, 0, 0, 0);
 #endif
 #if defined(PIN_OLED_SDA)
   oledDrv.begin();
@@ -2078,8 +2110,12 @@ void setup() {
   cloudSetup();
   setupWatchdog();
   enableLoopWDT();                              // loop() must come back within the watchdog timeout
+  // Put on a battery = power-on. Also: woken with BOOT, RESET button, and a brownout right after plugging in
+  // (contacts bounce) - but not after several brownouts in a row (weak supply) or a software restart.
   esp_reset_reason_t why = esp_reset_reason();
-  if (autoScanOn && (why == ESP_RST_POWERON || why == ESP_RST_DEEPSLEEP)) {   // put on a battery / woken up
+  bool plugged = why == ESP_RST_POWERON || why == ESP_RST_DEEPSLEEP || why == ESP_RST_EXT ||
+                 (why == ESP_RST_BROWNOUT && brownouts <= 2);
+  if (autoScanOn && plugged) {
     autoAt = millis() + AUTO_COUNTDOWN_MS;
     if (!autoAt) autoAt = 1;
     ev("SYS", 0, "Automatisches Auslesen in %u s", (unsigned)(AUTO_COUNTDOWN_MS / 1000));
@@ -2146,7 +2182,9 @@ void loop() {
       if (xSemaphoreTake(batMutex, 0) == pdTRUE) { idleLine = batLink.isIdle(); xSemaphoreGive(batMutex); }
       scanLoc = "";
       scanComment = "";
-      if (idleLine && startScan(true)) ev("SYS", 0, "Automatisches Auslesen gestartet");
+      if (!idleLine || otaRunning) ev("SYS", 1, "Automatisches Auslesen übersprungen: %s", otaRunning ? "Firmware-Update läuft" : "Akku-Leitung belegt (PC)");
+      else if (startScan(true)) ev("SYS", 0, "Automatisches Auslesen gestartet");
+      else ev("SYS", 1, "Automatisches Auslesen: Start fehlgeschlagen");
     }
   }
 

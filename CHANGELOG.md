@@ -16,6 +16,20 @@
   - Kein Akku / Fehler mit Symbol, „Bereit“ mit Akku-Symbol, Symbole für WLAN, Bluetooth und Entsperrt.
   - Animationen mit ~16 Bildern pro Sekunde, sonst 5; nur geänderte Zeilen werden gesendet.
 - `./sim_bridge oled <ordner>` schreibt alle Bildschirme als PBM-Bilder; `tools/gen_oled_fonts.py` erzeugt die Schriften.
+- **Kleiner:** Die Weboberfläche liegt gzip-komprimiert im Flash (107 → 35 KB, `web_ui_gz.h` von `tools/gen_app.py`), der
+  SuperMini lässt das LittleFS-Fallback weg (feste FAT-Partition). SuperMini-App 1,83 → 1,73 MB (238 KB Luft im 1,875-MB-Bereich).
+- **Firmware-Update prüft das Board:** Ein Image für das andere Board (DevKitC ↔ SuperMini) oder ohne Board-Kennung wird abgelehnt,
+  statt mit falschen Pins zu starten (`m18_ota.h`, Simulator-Test). Lief beim Start des Uploads ein Auslesen, wurde das Update bisher still
+  übersprungen und trotzdem „installiert“ gemeldet und neu gestartet – jetzt kommt eine Fehlermeldung. Startet ein Update während des
+  Countdowns, entfällt das automatische Auslesen.
+- **Behoben:** LED und Display bewerteten jeden Akku als „schwach“, der irgendwann einmal tiefentladen geladen wurde (das Wort stand auch im
+  Verschleißposten „N× tiefentladen geladen“) – jetzt nur bei einer Zelle, die gerade unter 2,5 V liegt.
+- **Behoben:** Ein Akku ohne Bewertung (zu wenig Daten, Zustand „unknown“) erschien als GUT/grün – jetzt UNBEKANNT, LED weiß.
+- Automatisches Auslesen auch nach der RESET-Taste und nach einem Unterspannungs-Reset direkt beim Aufstecken (wackelnde Kontakte, höchstens
+  zweimal); Auslesen zählt als Benutzung (Display bleibt hell, Tiefschlaf-Zeit beginnt neu); Log-Eintrag, wenn es übersprungen wird.
+- App: Wird der Countdown abgebrochen, zeigt sie „Auslesen abgebrochen“ statt der vorigen Messung als neue; tippt man während eines
+  laufenden (automatischen) Auslesens auf „Akku auslesen“, hängt sie sich daran statt „Gerät ist beschäftigt“ zu melden.
+- Der Farbtest der RGB-LED beim Einschalten (1.14) entfällt – der Countdown pulsiert weiß (alle drei Farben) und Start geht 0,75 s schneller.
 
 ## 1.14 – ESP32-S3 SuperMini mit OLED-Anzeige
 - **Neue Board-Variante `BOARD_SUPERMINI`** für die eigene Platine mit ESP32-S3 SuperMini (4 MB Flash, 2 MB PSRAM):

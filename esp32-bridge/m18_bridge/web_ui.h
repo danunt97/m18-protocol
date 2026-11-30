@@ -376,34 +376,40 @@ function handleRead(d,agoMs){
   if(ok){LASTSER=d.eserial;quickName(d);}
   $("#comment").value="";info();
   return ok;}
-/* Follows a pending (countdown) or running read-out on the bridge until its result is there. */
-async function follow(){if(FOLLOW)return false;FOLLOW=true;
+/* Follows a pending (countdown) or running read-out on the bridge until its result is there.
+   startId = scan_id before it started: if it is still the same at the end, nothing was read (countdown cancelled). */
+async function follow(startId){if(FOLLOW)return false;FOLLOW=true;
   const b=$("#readbtn"),pg=$("#prog");b.disabled=true;pg.hidden=false;pg.firstChild.style.width="0%";let ok=false,ago=0;
   try{for(let i=0;i<300;i++){let st;try{st=await j("/api/status");}catch(e){await sleep(800);continue;}
       if(st.auto_ms>0){b.innerHTML='<span class="spin"></span> Auslesen startet in '+Math.ceil(st.auto_ms/1000)+' s …';pg.firstChild.style.width="0%";}
       else if(st.reading){b.innerHTML='<span class="spin"></span> Lese Akku …';pg.firstChild.style.width=st.progress+"%";}
       else{ago=st.done_ms_ago||0;break;}
       await sleep(400);}
-    ok=handleRead(await j("/api/last"),ago);}
+    const d=await j("/api/last");
+    if(startId!==undefined&&d&&(d.scan_id===startId||(!d.scan_id&&d.ok===undefined))){
+      $("#readhint").textContent="Auslesen abgebrochen (BOOT-Taste oder PC). Auf „Akku auslesen“ tippen, um es nochmal zu versuchen.";}
+    else ok=handleRead(d,ago);}
   catch(e){$("#result").innerHTML=`<div class="card"><div class="box err">Keine Antwort vom Gerät.</div></div>`;}
   finally{FOLLOW=false;b.disabled=false;NEXT=ok||NEXT;b.textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";pg.hidden=true;}
   return true;}
 /* Did the bridge start (or finish) a read-out we have not shown? Then show it - also when the phone connects later. */
 async function autoCheck(){if(FOLLOW||WAITING||!INFO)return false;
-  if(INFO.auto_ms>0||(INFO.reading&&INFO.scan_id!==undefined)){tab("akku");follow();return true;}
+  if(INFO.auto_ms>0||(INFO.reading&&INFO.scan_id!==undefined)){tab("akku");follow(INFO.scan_id);return true;}
   if(freshId(INFO.scan_id)){let d,st;try{[d,st]=await Promise.all([j("/api/last"),j("/api/status")]);}catch(e){return false;}
     if(!d||!freshId(d.scan_id))return false;
     tab("akku");NEXT=!!d.ok||NEXT;$("#readbtn").textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";
     handleRead(d,st&&st.done_ms_ago||0);return true;}
   return false;}
-async function doRead(){const b=$("#readbtn");b.disabled=true;b.innerHTML='<span class="spin"></span> Lese Akku …';
+async function doRead(){const b=$("#readbtn");b.disabled=true;b.innerHTML='<span class="spin"></span> Lese Akku …';let startId;
   try{try{localStorage.setItem("m18.loc",$("#loc").value);localStorage.setItem("m18.comment",$("#comment").value);}catch(e){}
+    try{startId=(await j("/api/status")).scan_id;}catch(e){}
     const body=new URLSearchParams({t:Math.floor(Date.now()/1000),loc:$("#loc").value,comment:$("#comment").value});
     const r=await fetch("/api/read",{method:"POST",body});
-    if(r.status==409){$("#readhint").textContent="Gerät ist beschäftigt (PC liest gerade über die Brücke) – gleich nochmal versuchen.";return;}}
+    if(r.status==409){                                         /* already reading (e.g. by itself after plugging in): follow it */
+      if(startId===undefined){$("#readhint").textContent="Gerät ist beschäftigt (PC liest gerade über die Brücke) – gleich nochmal versuchen.";return;}}}
   catch(e){$("#result").innerHTML=`<div class="card"><div class="box err">Keine Antwort vom Gerät.</div></div>`;return;}
   finally{b.disabled=false;b.textContent=NEXT?"Nächsten Akku scannen":"Akku auslesen";}
-  await follow();}
+  await follow(startId);}
 $("#readbtn").onclick=async()=>{
   if(WAITING){WAITING=false;return;}                           /* second tap while waiting = cancel */
   if(NEXT&&!(await moduleUp())){if(!(await waitModule())){$("#readbtn").textContent="Nächsten Akku scannen";$("#readhint").textContent="Abgebrochen.";return;}

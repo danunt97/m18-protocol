@@ -324,7 +324,6 @@ struct OledView {
   char apName[33] = "";      // SETUP: name of the setup access point
   OledScan scan;
   const char* verdict = nullptr;  // "good"/"watch"/"weak"/"fail" from the PC (SHOW), overrides scan.status
-  long ageS = -1;            // age of the read-out in seconds (< 0: unknown)
   int unlockS = 0;           // > 0: settings unlocked for this many seconds
   long sleepInS = -1;        // >= 0: deep sleep in this many seconds
 };
@@ -336,7 +335,7 @@ inline const char* statusLabel(const char* st) {
   if (!strcmp(st, "weak")) return "SCHWACH";
   if (!strcmp(st, "critical")) return "KRITISCH";
   if (!strcmp(st, "fail")) return "FEHLER";
-  return "?";
+  return "UNBEKANNT";                                        // read, but too little data for a rating
 }
 inline void fmtDecimal(char* out, size_t cap, float v, int dec, const char* unit) {
   snprintf(out, cap, "%.*f%s", dec, (double)v, unit);

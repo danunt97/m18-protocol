@@ -84,7 +84,8 @@ Schriften: große Ziffern und Überschriften in **Barlow Semi Condensed** (SIL O
 ## Automatisch auslesen beim Aufstecken
 
 Im Aufsteckgehäuse und auf der eigenen Platine wird die Brücke aus dem Akku versorgt: **Aufstecken schaltet sie ein.**
-Nach dem Einschalten (und nach dem Aufwecken mit BOOT) liest sie den Akku von selbst aus:
+Nach dem Einschalten (auch nach dem Aufwecken mit BOOT, der RESET-Taste oder einem Unterspannungs-Reset direkt beim Aufstecken,
+höchstens zweimal) liest sie den Akku von selbst aus:
 
 1. **4 Sekunden Countdown** – Display: Ring mit Sekunden, LED: weiß pulsierend im Sekundentakt. In der Zeit kommen WLAN und Bluetooth hoch.
    Ein Druck auf **BOOT** bricht ab, ebenso ein Akku-Befehl vom PC (USB) – der PC hat dann Vorrang.
@@ -94,7 +95,7 @@ Nach dem Einschalten (und nach dem Aufwecken mit BOOT) liest sie den Akku von se
    Ergebnis sofort als neue Messung – mit Hochladen (angemeldet) und „Name & Gruppe“. Jede Messung hat eine `scan_id`; die App zeigt jede nur
    einmal als neu (gemerkt im Browser). Mehrere Akkus hintereinander: Brücke umstecken, die App verbindet sich wieder und zeigt den nächsten.
 
-Nach einem Neustart aus Software (Update, Befehl, Absturz) wird nicht automatisch gelesen. Abschalten: **Gerät → Automatisch auslesen**
+Nach einem Neustart aus Software (Update, Befehl, Absturz) oder über USB vom PC wird nicht automatisch gelesen. Abschalten: **Gerät → Automatisch auslesen**
 (`POST /api/power` mit `autoscan=0|1`). Ohne Akku (z. B. an USB auf dem Tisch) steht nach etwa 11 s „Kein Akku erkannt“ im Display.
 `INFO` und `/api/status` melden `auto_ms` (Restzeit des Countdowns) und `scan_id` (letzte Messung); `/api/last` enthält `scan_id`
 und bei automatischen Messungen `"auto":true`.
@@ -174,6 +175,12 @@ Die Firmware fängt das so weit wie möglich ab (reduzierte Sendeleistung nach e
 Die Partition „16M Flash (3MB APP/9.9MB FATFS)“ hat zwei App-Bereiche. Ein abgebrochenes Update lässt die alte Firmware
 lauffähig.
 
+Die Brücke prüft das Update, bevor sie es aktiviert: Jedes Image dieser Firmware enthält seine Board-Kennung (`"board":"devkitc"`
+bzw. `"supermini"`, ab 1.14). Ein Image für das **andere Board** lehnt sie ab („Falsche Firmware: Die Datei ist für den SuperMini …“),
+denn es würde zwar starten, aber mit den falschen Pins nicht mit dem Akku sprechen. Dateien ohne Kennung (fremde Firmware, Versionen
+vor 1.14) werden ebenfalls abgelehnt – die gehen nur über den Web-Flasher per USB. Läuft gerade ein Auslesen, kommt „Akku wird gerade
+ausgelesen – Update gleich nochmal starten“ (früher wurde das Update dann still übersprungen und trotzdem neu gestartet).
+
 ## Flashen im Browser (ohne Arduino IDE)
 
 **[akkuscan.app/flasher](https://akkuscan.app/flasher/)** in Chrome oder Edge öffnen, das Board per USB-C anstecken und auf
@@ -250,7 +257,8 @@ Werte, die ein Akku nicht hat (z. B. Forge-Register bei älteren 5-Ah-Akkus), st
 
 Mit **„Alle Werte als CSV“** bzw. **„Rohdaten (JSON)“** lässt sich alles direkt auf dem Handy speichern, auch bei gespeicherten Messungen im Tab „Verlauf“.
 
-Die Bezeichnungen kommen aus `m18.py` und werden mit `python esp32-bridge/tools/gen_regs.py` in `web_ui.h` übernommen.
+Die Bezeichnungen kommen aus `m18.py` und werden mit `python esp32-bridge/tools/gen_regs.py` in `web_ui.h` übernommen
+(danach `python esp32-bridge/tools/gen_app.py`, siehe unten).
 
 ## Ergebnis auf der LED
 
@@ -378,7 +386,9 @@ Solange ein Handy per Bluetooth verbunden ist, geht die Brücke nicht in den Tie
   eine Textzeile pro Befehl wie über USB.
 - Die Webseite ruft `/api/...` auf. Über Bluetooth beantwortet `webble/ble-shim.js` diese Aufrufe mit dem Befehl `API <GET|POST> <pfad> <k=v&...>`.
   Die Firmware hat für beide Wege nur **eine** Umsetzung (`apiHandle`).
-- `webble/app.html` = `web_ui.h` + `ble-shim.js`, erzeugt mit `python esp32-bridge/tools/gen_app.py`. Die Tests prüfen, dass sie aktuell ist.
+- `webble/app.html` = `web_ui.h` + `ble-shim.js`, erzeugt mit `python esp32-bridge/tools/gen_app.py`. Dasselbe Skript schreibt
+  `m18_bridge/web_ui_gz.h`: die Seite gzip-komprimiert (107 → 35 KB), so liegt sie in der Firmware und wird mit
+  `Content-Encoding: gzip` ausgeliefert. **Nach jeder Änderung an `web_ui.h` das Skript ausführen.** Die Tests prüfen beides.
 - Ältere Befehle für einfache Bluetooth-Werkzeuge (nRF Connect o. ä.): `AUTH <passwort>`, `META <standort>|<kommentar>`, `SCAN` (mit `PROG <prozent>`-Zeilen).
 
 ## Cloud (Supabase)
@@ -490,7 +500,9 @@ Die Weboberfläche hat keine Anmeldung. Jeder im selben WLAN kann den Akku ausle
 | `tools/gen_oled_fonts.py` | erzeugt `m18_oled_fonts.h` aus den Barlow-TTF-Dateien (Pillow) |
 | `m18_bridge/m18_history.h` | Messungsspeicher (Datei pro Messung, Rotation, Übernahme-Markierung) |
 | `m18_bridge/m18_commands.h` | Textprotokoll |
-| `m18_bridge/web_ui.h` | Weboberfläche (HTML/JS im Flash, ohne Internet) |
+| `m18_bridge/web_ui.h` | Weboberfläche (HTML/JS, Quelle; in die Firmware kommt `web_ui_gz.h`) |
+| `m18_bridge/web_ui_gz.h` | Weboberfläche gzip-komprimiert für den Flash (erzeugt mit `tools/gen_app.py`) |
+| `m18_bridge/m18_ota.h` | Prüfung beim Firmware-Update: für welches Board ist das hochgeladene Image? |
 | `test/sim_bridge.cpp` | PC-Test des Protokollkerns mit simuliertem Akku |
 | `test/test_bridge.py` | Ende-zu-Ende-Test: `m18_bridge.py`, `m18.py` und GUI-Backend über USB (pty) und HTTP |
 | `test/test_history.py` | Speichern → Übernehmen in die Datenbank, Zeitbestimmung, Datei-Import, Passwort |
