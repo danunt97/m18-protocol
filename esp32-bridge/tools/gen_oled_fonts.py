@@ -29,6 +29,8 @@ DIGITS = set("0123456789%-,.: ")
 FONTS = [
     ("OLED_BIG", "BarlowSemiCondensed-Bold.ttf", 40, DIGITS, 1),
     ("OLED_MID", "BarlowSemiCondensed-Bold.ttf", 16, None, 1),
+    # digits exactly 16 px high: fills the yellow top band of two-colour displays (rows 0-15)
+    ("OLED_NUM", "BarlowSemiCondensed-Bold.ttf", 23, set("0123456789- "), 1),
 ]
 # Small text uses the hand-made 5x7 font in m18_oled.h (Barlow below 16 px loses shapes, e.g. 8 -> 0).
 

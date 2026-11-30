@@ -446,19 +446,23 @@ inline bool footerNotice(OledCanvas& c, const OledView& v) {
 }
 
 // Ring that loses its arc clockwise from 12 o'clock while `elapsed` goes 0 -> 1, number inside.
-inline void countdownRing(OledCanvas& c, int cx, int cy, float elapsed, const char* num) {
+// Sized for the blue zone (rows 16-63): centred on row 40, outer radius 23.
+inline void countdownRing(OledCanvas& c, int cx, float elapsed, const char* num) {
   if (elapsed < 0) elapsed = 0;
   if (elapsed > 1) elapsed = 1;
-  c.dottedCircle(cx + 0.5f, cy + 0.5f, 26.2f, 0, elapsed, 10);
-  c.arc(cx + 0.5f, cy + 0.5f, 28.5f, 24, elapsed, 1);
-  c.textCenter(OLED_BIG, cx + 1, cy - 13, num);
+  const float x = cx + 0.5f, y = 40.5f;
+  c.dottedCircle(x, y, 21, 0, elapsed, 12);
+  c.arc(x, y, 23, 19, elapsed, 1);
+  c.textCenter(OLED_BIG, cx + 1, 27, num);                    // digits: rows 27-54
 }
 
-inline void bang(OledCanvas& c, int cx, int top) {          // "!" for the error circle
-  c.roundRect(cx - 2, top, 4, 13, 1, true);
-  c.roundRect(cx - 2, top + 16, 4, 4, 1, true);
-}
+// Title in the top band: 16 px font, capitals on rows 2-12, descenders down to row 15.
+inline void title(OledCanvas& c, const char* s) { c.text(OLED_MID, 0, -1, s); }
 }  // namespace oled_detail
+
+// Many 0.96" modules are two-coloured: rows 0-15 yellow, rows 16-63 blue, with a small gap
+// between. Every screen keeps its header (title, score) in rows 0-15 and nothing crosses row 15/16.
+static const int OLED_BAND = 16;
 
 inline void renderOled(OledCanvas& c, const OledView& v) {
   using namespace oled_detail;
@@ -471,35 +475,34 @@ inline void renderOled(OledCanvas& c, const OledView& v) {
       unsigned sec = (unsigned)((left + 999) / 1000);
       float elapsed = left ? 1.0f - (float)((left - 1) % 1000 + 1) / 1000.0f : 1.0f;
       snprintf(b, sizeof(b), "%u", sec);
-      countdownRing(c, 29, 31, elapsed, b);
-      c.text(OLED_MID, 64, 9, "Akku");
-      c.text(OLED_MID, 64, 25, "auslesen");
+      title(c, "Akku auslesen");
+      countdownRing(c, 30, elapsed, b);
+      c.textS(58, 26, "Abbrechen:");
+      c.textS(58, 36, "BOOT drücken");
       statusIcons(c, 128, 54, v);
       return;
     }
     case OledMode::BOOT_HOLD: {
+      title(c, "WLAN löschen?");
       if (v.bootHeldMs >= 5000) {
-        c.textCenter(OLED_MID, 64, 12, "WLAN wird");
-        c.textCenter(OLED_MID, 64, 29, "gelöscht");
+        c.textCenter(OLED_MID, 64, 26, "Wird gelöscht …");
         return;
       }
       snprintf(b, sizeof(b), "%u", (unsigned)((5000 - v.bootHeldMs + 999) / 1000));
-      countdownRing(c, 29, 31, v.bootHeldMs / 5000.0f, b);
-      c.text(OLED_MID, 64, 4, "WLAN");
-      c.text(OLED_MID, 64, 20, "löschen?");
-      c.textS(64, 42, "Loslassen =");
-      c.textS(64, 52, "abbrechen");
+      countdownRing(c, 30, v.bootHeldMs / 5000.0f, b);
+      c.textS(58, 31, "Loslassen =");
+      c.textS(58, 41, "abbrechen");
       return;
     }
     case OledMode::OTA:
-      c.text(OLED_MID, 0, -3, "Firmware-Update");
-      progressBar(c, 0, 22, 128, 14, v.progress, v.nowMs);
+      title(c, "Firmware-Update");
+      progressBar(c, 0, 24, 128, 14, v.progress, v.nowMs);
       snprintf(b, sizeof(b), "%d %%  -  nicht ausstecken", v.progress < 0 ? 0 : v.progress > 100 ? 100 : v.progress);
-      c.textCenterS(64, 46, b);
+      c.textCenterS(64, 48, b);
       return;
     case OledMode::PC: {
-      c.text(OLED_MID, 0, -3, "PC-Modus");
-      statusIcons(c, 128, 1, v);
+      title(c, "PC-Modus");
+      statusIcons(c, 128, 3, v);
       c.textS(0, 24, "Der PC liest den Akku");
       c.textS(0, 34, "über USB");
       int dots = (int)(v.nowMs / 400 % 4);
@@ -508,12 +511,12 @@ inline void renderOled(OledCanvas& c, const OledView& v) {
     }
     case OledMode::SCANNING: {
       int p = v.progress < 0 ? 0 : v.progress > 100 ? 100 : v.progress;
-      c.text(OLED_MID, 0, -3, "Lese Akku");
-      statusIcons(c, 128, 1, v);
+      title(c, "Lese Akku");
+      statusIcons(c, 128, 3, v);
       snprintf(b, sizeof(b), "%d", p);
       int w = OledCanvas::textWidth(OLED_BIG, b) + 3 + OledCanvas::textWidth(OLED_MID, "%");
-      int x = c.text(OLED_BIG, (128 - w) / 2, 16, b);
-      c.text(OLED_MID, x + 2, 30, "%");
+      int x = c.text(OLED_BIG, (128 - w) / 2, 18, b);         // digits: rows 18-45
+      c.text(OLED_MID, x + 2, 32, "%");
       progressBar(c, 0, 50, 128, 14, p, v.nowMs);
       return;
     }
@@ -521,8 +524,8 @@ inline void renderOled(OledCanvas& c, const OledView& v) {
   }
 
   if (!v.scan.valid) {                                       // nothing read yet
-    c.text(OLED_MID, 0, -3, "Akkuscan");
-    statusIcons(c, 128, 1, v);
+    title(c, "Akkuscan");
+    statusIcons(c, 128, 3, v);
     c.roundRect(2, 22, 28, 17, 3, false);                    // battery with three bars
     c.roundRect(30, 26, 3, 9, 1, true);
     for (int i = 0; i < 3; i++) c.roundRect(6 + i * 8, 26, 6, 9, 1, true);
@@ -539,56 +542,41 @@ inline void renderOled(OledCanvas& c, const OledView& v) {
 
   if (!v.scan.ok) {                                          // last read-out failed
     bool none = strstr(v.scan.error, "antwortet nicht") || strstr(v.scan.error, "Sync");
-    c.arc(18.5f, 20.5f, 17.5f, 14.5f, 0, 1);
-    bang(c, 19, 10);
-    if (none) {
-      c.text(OLED_MID, 44, 0, "Kein Akku");
-      c.text(OLED_MID, 44, 16, "erkannt");
-      wrapS(c, 44, 38, 84, "Brücke richtig aufstecken", 2);
-    } else {
-      c.text(OLED_MID, 44, 0, "Lesen fehl-");
-      c.text(OLED_MID, 44, 16, "geschlagen");
-      wrapS(c, 0, 44, 128, v.scan.error, 2);
-    }
-    footerNotice(c, v);
+    c.fillCircle(7.5f, 7.5f, 7.6f);                          // "!" in a filled circle, rows 0-15
+    c.fillRect(7, 3, 2, 6, false);
+    c.fillRect(7, 11, 2, 2, false);
+    c.text(OLED_MID, 20, -1, none ? "Kein Akku" : "Lesefehler");
+    bool foot = footerNotice(c, v);
+    if (none) wrapS(c, 0, 22, 128, "Brücke richtig auf den Akku stecken.", 2);
+    else wrapS(c, 0, 20, 128, v.scan.error, foot ? 3 : 4);
     return;
   }
 
-  // read-out: health as points (large), verdict, model, voltage, temperature, cycles, 10 dots
+  // read-out. Top band: points and verdict. Below: model, voltage, temperature, cycles, 10 dots.
   const char* st = v.verdict ? v.verdict : v.scan.status;
   if (v.scan.health >= 0) snprintf(b, sizeof(b), "%d", v.scan.health);
   else snprintf(b, sizeof(b), "--");
-  int scoreW = OledCanvas::textWidth(OLED_BIG, b);
-  c.textCenter(OLED_BIG, 29, 1, b);
-  c.textCenterS(30, 33, "PUNKTE");
+  int x = c.text(OLED_NUM, 0, 0, b);                         // digits: rows 0-15
+  if (v.scan.health >= 0) x = c.textS(x + 1, 9, "/100");     // "36/100": short enough for a big badge
 
-  // verdict badge top right; wider for long labels as long as it clears the number
-  const char* label = statusLabel(st);
-  int lw = OledCanvas::textWidth(OLED_MID, label), bx = 62;
-  if (lw + 6 > 128 - bx) bx = 128 - (lw + 6);
-  int scoreRight = 29 - scoreW / 2 + scoreW;
-  if (bx < scoreRight + 2) {                                 // no room: badge at 62 with small text
-    bx = 62;
-    c.roundRect(bx, 0, 128 - bx, 17, 3, true);
-    c.textCenterS((bx + 128) / 2, 5, label, false);
-  } else {
-    c.roundRect(bx, 0, 128 - bx, 17, 3, true);
-    c.textCenter(OLED_MID, (bx + 128) / 2 + 1, -1, label, false);
-  }
-  shortModel(b, sizeof(b), v.scan.model);
-  c.textS(64, 21, b);
-  if (v.scan.packV >= 0) fmtDecimal(b, sizeof(b), v.scan.packV, 1, " V");
-  else snprintf(b, sizeof(b), "-- V");
+  const char* label = statusLabel(st);                       // badge fills the rest of the band
+  int bx = x + 4, bw = 128 - bx;
+  c.roundRect(bx, 0, bw, OLED_BAND, 3, true);
+  if (OledCanvas::textWidth(OLED_MID, label) + 4 <= bw) c.textCenter(OLED_MID, bx + bw / 2 + 1, -1, label, false);
+  else c.textCenterS(bx + bw / 2, 4, label, false);
+
+  shortModel(b, sizeof(b), v.scan.model);                    // model | temperature
+  c.text(OLED_MID, 0, 17, b);                                // capitals: rows 20-30
   if (v.scan.haveTemp) {
-    char t[16];
-    fmtDecimal(t, sizeof(t), v.scan.tempC, 0, " °C");
-    size_t n = strlen(b);
-    snprintf(b + n, sizeof(b) - n, "  %s", t);
+    fmtDecimal(b, sizeof(b), v.scan.tempC, 0, " °C");
+    c.textRightS(128, 24, b);
   }
-  c.textS(64, 31, b);
+  if (v.scan.packV >= 0) fmtDecimal(b, sizeof(b), v.scan.packV, 1, " V");   // voltage | cycles
+  else snprintf(b, sizeof(b), "-- V");
+  c.textS(0, 38, b);
   if (v.scan.cycles >= 0) {
     snprintf(b, sizeof(b), "%.0f Zyklen", (double)v.scan.cycles);
-    c.textS(64, 41, b);
+    c.textRightS(128, 38, b);
   }
 
   if (footerNotice(c, v)) return;

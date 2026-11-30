@@ -12,6 +12,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <iostream>
 #include <map>
@@ -158,6 +159,38 @@ static void expect(const std::string& got, const std::string& want, bool prefix 
   bool ok = prefix ? got.rfind(want, 0) == 0 : got == want;
   std::printf("%s  %-46s %s\n", ok ? "ok  " : "FAIL", got.c_str(), ok ? "" : ("(want " + want + ")").c_str());
   if (!ok) failures++;
+}
+
+// Every display state worth looking at, for the preview ("./sim_bridge oled") and the layout test.
+static void oledViews(const m18::OledScan& good, const m18::OledScan& none,
+                      const std::function<void(const char*, const m18::OledView&)>& out) {
+  m18::OledView v;
+  v.wifi = m18::OledWifi::CONNECTED; v.rssi = -63; std::strcpy(v.ip, "192.168.178.42"); v.ble = true;
+  v.mode = m18::OledMode::COUNTDOWN;
+  for (uint32_t ms : {4000u, 3700u, 3250u, 2500u, 1100u}) {
+    v.countdownMs = ms; v.nowMs = 4000 - ms;
+    char t[48]; std::snprintf(t, sizeof(t), "Countdown %u ms", (unsigned)ms); out(t, v);
+  }
+  v.mode = m18::OledMode::SCANNING; v.progress = 8; v.nowMs = 100; out("Lesen 8 %", v);
+  v.progress = 100; v.nowMs = 300; out("Lesen 100 %", v);
+  v.mode = m18::OledMode::IDLE;
+  v.scan = good; out("Ergebnis", v);
+  m18::OledScan s2 = good; s2.health = 100; std::strcpy(s2.status, "good"); std::strcpy(s2.model, "12Ah Forge"); s2.packV = 20.6f; s2.cycles = 1234; v.scan = s2; out("Ergebnis 100", v);
+  s2.health = 71; std::strcpy(s2.status, "watch"); std::strcpy(s2.model, "5Ah XC (2019-2021)"); s2.packV = 18.42f; s2.tempC = -5; s2.haveTemp = true; s2.cycles = 94; v.scan = s2; out("Ergebnis mittel", v);
+  m18::OledScan s3 = good; s3.health = -1; std::strcpy(s3.status, "unknown"); s3.cycles = -1; v.scan = s3; out("Ergebnis ohne Bewertung", v);
+  s2.health = 36; std::strcpy(s2.status, "weak"); std::strcpy(s2.model, "5.5Ah HO (EU)"); s2.packV = 20.4f; s2.tempC = 17; v.scan = s2; out("Ergebnis schwach", v);
+  s2.health = 88; std::strcpy(s2.status, "critical"); v.scan = s2; out("Ergebnis kritisch (Zelle tief)", v);
+  v.verdict = "unknown"; out("Ergebnis, Bewertung erzwungen", v); v.verdict = nullptr;
+  v.sleepInS = 42; out("Ergebnis + Tiefschlaf gleich", v); v.sleepInS = -1;
+  v.scan = none; out("Kein Akku", v);
+  std::strcpy(v.scan.error, "Seriennummer nicht lesbar (Prüfsumme 3x falsch), Kontakte prüfen"); out("Fehler", v);
+  v.unlockS = 300; out("Fehler + entsperrt", v); v.unlockS = 0;
+  v.scan = m18::OledScan(); v.ble = false; out("Bereit (nichts gelesen)", v);
+  v.wifi = m18::OledWifi::SETUP; std::strcpy(v.apName, "M18-Bridge-3F2A"); out("Bereit, Setup-WLAN", v);
+  v.wifi = m18::OledWifi::CONNECTED; v.mode = m18::OledMode::PC; v.nowMs = 900; out("PC-Modus", v);
+  v.mode = m18::OledMode::OTA; v.progress = 40; out("Update", v);
+  v.mode = m18::OledMode::BOOT_HOLD; v.bootHeldMs = 2300; out("BOOT gehalten", v);
+  v.bootHeldMs = 5200; out("BOOT 5 s: WLAN weg", v);
 }
 
 int selftest() {
@@ -422,7 +455,8 @@ int selftest() {
     const char* s = "ä°–x";
     int g1 = m18::oledGlyph(s), g2 = m18::oledGlyph(s), g3 = m18::oledGlyph(s), g4 = m18::oledGlyph(s);
     expect(g1 == 95 && g2 == 102 && g3 == '-' - 0x20 && g4 == 'x' - 0x20 && !*s ? "utf8" : "utf8 bad", "utf8");
-    bool fontOk = sizeof(m18::OLED_FONT) / 5 == 104 && m18::OLED_MID.count == 104 && m18::OLED_BIG.count == 104;
+    bool fontOk = sizeof(m18::OLED_FONT) / 5 == 104 && m18::OLED_MID.count == 104 && m18::OLED_BIG.count == 104 &&
+                  m18::OLED_NUM.count == 104 && m18::OLED_NUM.h == m18::OLED_BAND;
     for (auto& g : m18::OLED_FONT) for (uint8_t col : g) if (col & 0x80) fontOk = false;   // 7 rows only
     expect(fontOk ? "font" : "font bad", "font");
     m18::OledCanvas c;
@@ -457,6 +491,35 @@ int selftest() {
       for (uint8_t b : r1.fb) n1 += __builtin_popcount(b);
       for (uint8_t b : r2.fb) n2 += __builtin_popcount(b);
       expect(n1 > 600 && n2 < 60 ? "ring" : std::to_string(n1) + "/" + std::to_string(n2), "ring");
+    }
+    {  // two-colour modules (rows 0-15 yellow, 16-63 blue): nothing drawn across the colour line,
+       // the top band is used on every screen, and the score sits in it
+      std::string bad;
+      int screens = 0;
+      oledViews(os, m18::parseOledScan("{\"ok\":false,\"error\":\"Akku antwortet nicht\"}"),
+                [&](const char* name, const m18::OledView& view) {
+        m18::OledCanvas cv;
+        m18::renderOled(cv, view);
+        screens++;
+        int top = 0;
+        for (int x = 0; x < 128; x++) {
+          if (cv.get(x, m18::OLED_BAND - 1) && cv.get(x, m18::OLED_BAND)) { bad += std::string(name) + " (x " + std::to_string(x) + "); "; break; }
+          for (int y = 0; y < m18::OLED_BAND; y++) top += cv.get(x, y);
+        }
+        if (!top) bad += std::string(name) + " (Kopfzeile leer); ";
+      });
+      expect(bad.empty() && screens > 20 ? "colour band" : bad, "colour band");
+      m18::OledCanvas cv;
+      m18::OledView view;
+      view.scan = os;
+      view.scan.health = 100;
+      m18::renderOled(cv, view);
+      int in = 0, below = 0;                              // score "100" at the left edge, only in rows 0-15
+      for (int x = 0; x < 28; x++) {
+        for (int y = 0; y < m18::OLED_BAND; y++) in += cv.get(x, y);
+        for (int y = m18::OLED_BAND; y < 18; y++) below += cv.get(x, y);
+      }
+      expect(in > 80 && !below ? "score in band" : std::to_string(in) + "/" + std::to_string(below), "score in band");
     }
   }
 
@@ -553,29 +616,7 @@ int oledDemo(const char* dir) {
     }
     std::fclose(f);
   };
-  m18::OledView v;
-  v.wifi = m18::OledWifi::CONNECTED; v.rssi = -63; std::strcpy(v.ip, "192.168.178.42"); v.ble = true;
-  v.mode = m18::OledMode::COUNTDOWN;
-  for (uint32_t ms : {4000u, 3700u, 3250u, 2500u, 1100u}) {
-    v.countdownMs = ms; v.nowMs = 4000 - ms;
-    char t[48]; std::snprintf(t, sizeof(t), "Countdown %u ms", (unsigned)ms); out(t, v);
-  }
-  v.mode = m18::OledMode::SCANNING; v.progress = 8; v.nowMs = 100; out("Lesen 8 %", v);
-  v.progress = 63; v.nowMs = 300; out("Lesen 63 %", v);
-  v.mode = m18::OledMode::IDLE;
-  v.scan = good; out("Ergebnis", v);
-  m18::OledScan s2 = good; s2.health = 100; std::strcpy(s2.status, "good"); std::strcpy(s2.model, "12Ah HO"); s2.packV = 20.6f; v.scan = s2; out("Ergebnis 100", v);
-  s2.health = 71; std::strcpy(s2.status, "watch"); std::strcpy(s2.model, "5Ah XC (2019-2021)"); s2.packV = 18.42f; s2.tempC = 23; s2.haveTemp = true; v.scan = s2; out("Ergebnis mittel", v);
-  m18::OledScan s3 = good; s3.health = -1; std::strcpy(s3.status, "unknown"); s3.cycles = -1; v.scan = s3; out("Ergebnis ohne Bewertung", v);
-  s2.health = 38; std::strcpy(s2.status, "weak"); std::strcpy(s2.model, "8Ah Forge"); s2.packV = 17.1f; v.scan = s2; out("Ergebnis schwach", v);
-  v.sleepInS = 42; out("Ergebnis + Tiefschlaf gleich", v); v.sleepInS = -1;
-  v.scan = none; out("Kein Akku", v);
-  std::strcpy(v.scan.error, "Seriennummer nicht lesbar (Prüfsumme 3x falsch)"); out("Fehler", v);
-  v.scan = m18::OledScan(); v.ble = false; out("Bereit (nichts gelesen)", v);
-  v.wifi = m18::OledWifi::SETUP; std::strcpy(v.apName, "M18-Bridge-3F2A"); out("Bereit, Setup-WLAN", v);
-  v.wifi = m18::OledWifi::CONNECTED; v.mode = m18::OledMode::PC; v.nowMs = 900; out("PC-Modus", v);
-  v.mode = m18::OledMode::OTA; v.progress = 40; out("Update", v);
-  v.mode = m18::OledMode::BOOT_HOLD; v.bootHeldMs = 2300; out("BOOT gehalten", v);
+  oledViews(good, none, out);
   if (!dir) {
     m18::OledCanvas c;
     c.text(m18::OLED_MID, 0, 0, "Akku äöüß ÄÖÜ 18,4 V …");

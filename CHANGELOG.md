@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.16 – OLED für zweifarbige Displays (gelb/blau)
+- Viele 0,96″-Displays sind zweifarbig: Zeilen 0–15 gelb, darunter blau, dazwischen ein kleiner Spalt. In 1.15 lagen die große Punktzahl,
+  der Countdown-Ring und das Fehlersymbol quer über der Farbgrenze (Zahl halb gelb, halb blau). Jetzt steht oben im gelben Band nur die
+  Kopfzeile, alles andere im blauen Teil; nichts reicht über die Grenze (Simulator-Test für alle Bildschirme).
+- **Ergebnis:** Punkte gelb oben links („36/100“, neue Ziffernschrift genau 16 Pixel hoch), daneben das Schild GUT / MITTEL / SCHWACH /
+  KRITISCH. Im blauen Teil Akkutyp und Temperatur, Spannung und Vollzyklen, unten die zehn Punkte.
+- **Countdown und „WLAN löschen?“:** Titel gelb, Ring mit Sekundenzahl im blauen Teil, daneben „Abbrechen: BOOT drücken“.
+- **Kein Akku / Lesefehler:** Symbol und Titel gelb, Hinweis bzw. Fehlermeldung darunter auf bis zu vier Zeilen.
+- Überschriften sitzen mittig im gelben Band; das Schild ist 16 statt 17 Pixel hoch (die unterste Zeile war blau).
+
 ## 1.15 – Aufstecken, Countdown, Ergebnis: neue OLED-Anzeige und automatisches Auslesen
 - **Automatisch auslesen beim Aufstecken:** Die Brücke wird aus dem Akku versorgt, Aufstecken schaltet sie ein. Nach dem Einschalten
   (und nach dem Aufwecken mit BOOT) zählt sie 4 Sekunden herunter und liest den Akku dann von selbst aus. BOOT bricht ab, ein PC-Befehl

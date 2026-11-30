@@ -65,12 +65,16 @@ In der SuperMini-Variante zeigt ein **0,96″-OLED mit SSD1306** (128 × 64, I²
 Schriften: große Ziffern und Überschriften in **Barlow Semi Condensed** (SIL Open Font License, als Bitmaps in
 `m18_oled_fonts.h`, erzeugt mit `tools/gen_oled_fonts.py`), Kleingedrucktes in einer 5×7-Pixelschrift mit proportionalen Abständen.
 
+**Zweifarbige Displays** (oben 16 Zeilen gelb, darunter blau – bei vielen 0,96″-Modulen üblich): Jeder Bildschirm hat seine Kopfzeile
+(Titel bzw. Punkte und Schild) in den Zeilen 0–15, alles andere darunter; nichts reicht über die Farbgrenze. Auf einfarbigen Displays
+sieht es genauso aus, nur ohne Farbwechsel.
+
 | Bildschirm | Inhalt |
 |---|---|
-| **Countdown** | direkt nach dem Aufstecken (siehe [Automatisch auslesen](#automatisch-auslesen-beim-aufstecken)): Ring mit großer Sekundenzahl 4 → 1. Der Ring verschwindet in jeder Sekunde einmal rundherum (im Uhrzeigersinn ab 12 Uhr), dahinter bleibt eine gepunktete Spur. Unten rechts WLAN- und Bluetooth-Symbol |
+| **Countdown** | direkt nach dem Aufstecken (siehe [Automatisch auslesen](#automatisch-auslesen-beim-aufstecken)): oben „Akku auslesen“, darunter ein Ring mit großer Sekundenzahl 4 → 1. Der Ring verschwindet in jeder Sekunde einmal rundherum (im Uhrzeigersinn ab 12 Uhr), dahinter bleibt eine gepunktete Spur. Rechts „Abbrechen: BOOT drücken“, unten rechts WLAN- und Bluetooth-Symbol |
 | **Lesen** | „Lese Akku“, Fortschritt groß in %, abgerundeter Balken mit laufenden Streifen |
-| **Ergebnis** | links der **Zustand in Punkten** (0–100) groß, rechts ein Schild GUT / MITTEL / SCHWACH / KRITISCH, darunter Akkutyp (ohne Baujahre), Pack-Spannung und Temperatur, Vollzyklen; unten zehn Punkte, einer je 10 Punkte Zustand |
-| **Kein Akku / Fehler** | Kreis mit „!“: „Kein Akku erkannt – Brücke richtig aufstecken“ bzw. „Lesen fehlgeschlagen“ mit dem Grund |
+| **Ergebnis** | oben der **Zustand in Punkten** („36/100“) und ein Schild GUT / MITTEL / SCHWACH / KRITISCH / UNBEKANNT, darunter Akkutyp (ohne Baujahre) und Temperatur, Pack-Spannung und Vollzyklen; unten zehn Punkte, einer je 10 Punkte Zustand |
+| **Kein Akku / Fehler** | oben Kreis mit „!“ und „Kein Akku“ bzw. „Lesefehler“, darunter „Brücke richtig auf den Akku stecken.“ bzw. der Grund |
 | **Bereit** | vor dem ersten Lesen (z. B. an USB ohne Akku): Akku-Symbol, „Auf Akku stecken“, unten IP bzw. Name des Setup-WLANs |
 | sonst | PC-Modus (USB-Sitzung), Firmware-Update mit Balken, BOOT gehalten („WLAN löschen?“ mit Ring), Hinweis „Schlafe in … s“ bzw. „Entsperrt m:ss“ unten als Pille |
 
@@ -80,6 +84,7 @@ Schriften: große Ziffern und Überschriften in **Barlow Semi Condensed** (SIL O
 - Während Countdown, Lesen und Update wird etwa 16-mal pro Sekunde neu gezeichnet, sonst 5-mal. Gesendet werden nur geänderte Zeilen.
 - Nach **2 min** ohne Nutzung wird das Display dunkel geschaltet, damit es weniger einbrennt. Im **Tiefschlaf** ist es aus (Display und Ladungspumpe, wenige µA).
 - Vorschau ohne Hardware: `./sim_bridge oled` gibt alle Bildschirme als Text aus, `./sim_bridge oled <ordner>` als PBM-Bilder.
+  Der Selbsttest prüft für jeden Bildschirm, dass nichts über die Farbgrenze zwischen Zeile 15 und 16 reicht.
 
 ## Automatisch auslesen beim Aufstecken
 
