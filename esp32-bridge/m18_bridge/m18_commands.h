@@ -109,16 +109,23 @@ class CommandProcessor {
       if (argc != 3 || !num(argv[1], &a) || !num(argv[2], &b) || a < 0 || a > 0xFFFF || b < 0 || b > 0xFF)
         return "ERR ARGS";
       if (link_.isIdle()) return "ERR IDLE (RESET first)";
+      bool isRead = cmd[0] == 'R';
+      if (isRead && (size_t)b + 5 > MAX_FRAME) return "ERR LEN";
+      // Only the 20-byte user note may be written (same as m18.py write_message).
+      if (!isRead && (a < NOTE_FIRST || a > NOTE_LAST)) return "ERR ADDR (note area 0x23-0x36 only)";
       uint8_t frame[MAX_FRAME];
-      size_t n;
-      if (cmd[0] == 'R') {
-        if ((size_t)b + 5 > MAX_FRAME) return "ERR LEN";
-        n = link_.command(0x01, 0x04, 0x03, (uint8_t)(a >> 8), (uint8_t)a, (uint8_t)b,
-                          frame, (size_t)b + 5, sizeof(frame));
-      } else {
-        // Only the 20-byte user note may be written (same as m18.py write_message).
-        if (a < NOTE_FIRST || a > NOTE_LAST) return "ERR ADDR (note area 0x23-0x36 only)";
-        n = link_.command(0x01, 0x05, 0x03, 0x00, (uint8_t)a, (uint8_t)b, frame, 2, sizeof(frame));
+      size_t n = 0;
+      // Single commands from the PC come later than the pack keeps its session open (see
+      // Link::sessionExpired): wake it again first, and once more if it still does not answer.
+      // Writing the same note byte twice is harmless.
+      for (int attempt = 0; attempt < 2 && n == 0; attempt++) {
+        if (attempt || link_.sessionExpired()) {
+          int got = -1;
+          if (!link_.reset(&got)) continue;
+        }
+        n = isRead ? link_.command(0x01, 0x04, 0x03, (uint8_t)(a >> 8), (uint8_t)a, (uint8_t)b,
+                                   frame, (size_t)b + 5, sizeof(frame))
+                   : link_.command(0x01, 0x05, 0x03, 0x00, (uint8_t)a, (uint8_t)b, frame, 2, sizeof(frame));
       }
       if (n == 0) return "ERR TIMEOUT";
       std::string out = "OK ";

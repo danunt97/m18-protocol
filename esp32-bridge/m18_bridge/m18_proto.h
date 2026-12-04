@@ -55,6 +55,14 @@ class Link {
   bool isIdle() const { return idle_; }
   uint32_t lastActivity() const { return lastActivity_; }
 
+  // A pack ends its session by itself after a short pause without a command: a READ that comes a
+  // USB/Wi-Fi/Bluetooth round trip after the previous reply mostly gets no answer, although the
+  // sync was fine (5Ah XC; the same READ right after the sync always works). The Reader sends
+  // back-to-back and never runs into this. lastActivity_ is set after the 50 ms pause that
+  // follows every reply, so a few ms of command handling stay below the limit.
+  static const uint32_t SESSION_GAP_MS = 20;
+  bool sessionExpired() const { return port_.millis() - lastActivity_ > SESSION_GAP_MS; }
+
   void idle() { port_.setIdle(true); idle_ = true; touch(); }
   void high() { port_.setIdle(false); idle_ = false; touch(); }
 

@@ -37,6 +37,10 @@ class EventLog {
   static const size_t FLUSH_LINES = 25;                // batch size for normal lines
   static const int MAX_CHUNKS = 60;                    // ~60 x 25 lines kept in flash
   static const size_t MAX_LINE = 160;
+  static const size_t PRELOAD_LINES = 50;              // lines of the previous boot shown by LOG
+
+  // Chunks kept in flash; smaller for a small partition (set before begin()).
+  int maxChunks = MAX_CHUNKS;
 
   void setClock(Millis ms, Clock clock) { millis_ = ms; clock_ = clock; }
   void setLock(Lock l, Lock u) { lock_ = l; unlock_ = u; }
@@ -56,6 +60,20 @@ class EventLog {
       unsigned long s = strtoul(n.c_str(), nullptr, 10);
       if (s >= seq_) seq_ = (uint32_t)s + 1;
     }
+    // The RAM ring starts with the end of the previous boot from flash, so "LOG" right after a
+    // restart still shows why it happened (RESTART command, BOOT button, update, ...).
+    std::deque<std::string> old;
+    auto c = chunks();
+    curLines_ = FLUSH_LINES;                         // no chunk yet: the first flush starts one
+    for (int i = (int)c.size() - 1; i >= 0 && old.size() < PRELOAD_LINES; i--) {
+      std::string part;
+      if (!st_->read(std::string(DIR) + "/" + c[i], part, false)) continue;
+      std::vector<std::string> ls = split(part);
+      if (i == (int)c.size() - 1) curLines_ = ls.size();   // the newest chunk is filled up further
+      for (int k = (int)ls.size() - 1; k >= 0 && old.size() < PRELOAD_LINES; k--) old.push_front(ls[k]);
+    }
+    ram_.insert(ram_.begin(), old.begin(), old.end());   // lines added before begin() are newer
+    while (ram_.size() > RAM_LINES) ram_.pop_front();
   }
 
   // printf-style; category e.g. "SYS", "WLAN", "AKKU", "PC", "WEB". level: 0 info, 1 warning, 2 error
@@ -82,14 +100,7 @@ class EventLog {
   // Lines that were not in flash yet when the chip restarted (from RTC memory).
   void recover(const std::string& lines, const char* why) {
     if (lines.empty()) return;
-    std::vector<std::string> out;
-    size_t a = 0;
-    while (a < lines.size()) {
-      size_t b = lines.find('\n', a);
-      if (b == std::string::npos) b = lines.size();
-      if (b > a) out.push_back(lines.substr(a, b - a));
-      a = b + 1;
-    }
+    std::vector<std::string> out = split(lines);
     char head[96];
     snprintf(head, sizeof(head), "%zu Zeilen vor dem Neustart (%s) wiederhergestellt:", out.size(), why);
     addText("SYS", 1, head);
@@ -129,6 +140,7 @@ class EventLog {
   void clear() {
     Guard g(this);
     if (st_) for (auto& n : chunks()) st_->remove(std::string(DIR) + "/" + n);
+    curLines_ = FLUSH_LINES;
     ram_.clear();
     pending_.clear();
     if (mirror_) mirror_("");
@@ -179,6 +191,18 @@ class EventLog {
     return o;
   }
 
+  static std::vector<std::string> split(const std::string& lines) {
+    std::vector<std::string> out;
+    size_t a = 0;
+    while (a < lines.size()) {
+      size_t b = lines.find('\n', a);
+      if (b == std::string::npos) b = lines.size();
+      if (b > a) out.push_back(lines.substr(a, b - a));
+      a = b + 1;
+    }
+    return out;
+  }
+
   static std::string joined(const std::deque<std::string>& v) {
     std::string o;
     for (auto& l : v) { o += l; o += '\n'; }
@@ -194,15 +218,39 @@ class EventLog {
     return out;
   }
 
+  std::string chunkName(uint32_t seq) const {
+    char name[32];
+    snprintf(name, sizeof(name), "%s/%08lu.txt", DIR, (unsigned long)seq);
+    return name;
+  }
+
   void flushLocked() {
     if (pending_.empty()) return;
     if (st_) {
-      char name[32];
-      snprintf(name, sizeof(name), "%s/%08lu.txt", DIR, (unsigned long)seq_++);
-      if (st_->write(name, joined(pending_))) {
+      std::string data = joined(pending_);
+      bool ok = false;
+      // Fill the newest chunk up before starting another one: on LittleFS every file takes a whole
+      // 4 KB block, and warnings are flushed one line at a time.
+      if (seq_ > 0 && curLines_ + pending_.size() <= FLUSH_LINES) {
+        std::string name = chunkName(seq_ - 1), old;
+        if (st_->read(name, old, false)) ok = st_->write(name, old + data);
+      }
+      if (!ok) {
+        std::string name = chunkName(seq_);
+        ok = st_->write(name, data);
+        if (!ok) {                                    // flash full: drop the oldest chunk, try once more
+          auto c = chunks();
+          if (c.size() > 1) { st_->remove(std::string(DIR) + "/" + c[0]); ok = st_->write(name, data); }
+        }
+        if (ok) { seq_++; curLines_ = 0; }
+      }
+      if (ok) {
+        curLines_ += pending_.size();
         pending_.clear();
         auto c = chunks();
-        for (int i = 0; i + MAX_CHUNKS < (int)c.size(); i++) st_->remove(std::string(DIR) + "/" + c[i]);
+        for (int i = 0; i + maxChunks < (int)c.size(); i++) st_->remove(std::string(DIR) + "/" + c[i]);
+      } else {
+        while (pending_.size() > RAM_LINES) pending_.pop_front();   // flash keeps failing: bounded RAM
       }
     } else {
       while (pending_.size() > RAM_LINES) pending_.pop_front();
@@ -218,6 +266,7 @@ class EventLog {
   Mirror mirror_ = nullptr;
   std::deque<std::string> ram_, pending_;
   uint32_t boot_ = 0, seq_ = 0, total_ = 0;
+  size_t curLines_ = FLUSH_LINES;                      // lines in the newest chunk
 };
 
 }  // namespace m18

@@ -46,7 +46,7 @@ Die Logik bleibt gleich, nur Pins und Speicher sind anders:
 | Status-LED | WS2812 an GPIO48/38 | WS2812 an GPIO48 **und** RGB-LED der Platine: rot GPIO13, grün GPIO11, blau GPIO12 (Pinfolge der Lumetheus-LED, gleiche Farben wie die WS2812, 4× heller angesteuert). Beim Einschalten kurz rot, grün, blau |
 | Laden (vorbereitet) | – | CHG_EN an GPIO5, bleibt Low |
 | Flash / PSRAM | 16 MB / 8 MB Octal | 4 MB / 2 MB Quad |
-| Partitionen | 3 MB App, 9,9 MB FAT | 2 × 1,875 MB App, 192 KB FAT (ca. 15–20 Messungen, die Cloud speichert den Rest), [`partitions/supermini-4mb.csv`](partitions/supermini-4mb.csv) |
+| Partitionen | 3 MB App, 9,9 MB FAT | 2 × 1,875 MB App, 192 KB LittleFS (ca. 25 Messungen + 250 Protokollzeilen, die Cloud speichert den Rest), [`partitions/supermini-4mb.csv`](partitions/supermini-4mb.csv). FAT geht auf 192 KB nicht (zu wenige 4-KB-Sektoren), die Partition heißt aber weiter `ffat` |
 | Display (optional) | – | 0,96″-OLED SSD1306 an J1: SDA GPIO8, SCL GPIO9 (4,7-kΩ-Pull-ups auf der Platine), siehe [OLED-Anzeige](#oled-anzeige-eigene-platine) |
 
 Im Web-Flasher gibt es dafür einen eigenen Knopf. Die Update-Datei für die Weboberfläche heißt `m18-bruecke-supermini-update.bin`.
@@ -139,7 +139,8 @@ nichts, ist der andere Pin der richtige.
 | Nicht unterstützte Register überspringen | Ältere Akkus (z. B. 5 Ah XC) haben die Forge-Register 0x4000–0x401F / 0x6000–0x600C nicht. Die Brücke liest trotzdem alles andere aus (`blocks_unsupported` im Ergebnis). |
 | Plausibilitätsprüfung | Unplausible Zellspannungen, fehlende Blöcke und Prüfsummenabweichungen erscheinen als Warnung |
 | Auslesen über die Webseite in eigenem Task | Webserver, LED, USB und BOOT-Taste bleiben bedienbar |
-| Mutex auf der Akku-Leitung | PC und Webseite können nie gleichzeitig senden. Der andere bekommt `ERR BUSY`, die PC-Software wartet automatisch. |
+| Mutex auf der Akku-Leitung | PC und Webseite können nie gleichzeitig senden. Der andere bekommt `ERR BUSY`, die PC-Software wartet automatisch. Über Bluetooth kommt `ERR BUSY` während eines Auslesens sofort, statt die Hauptschleife warten zu lassen. |
+| Eigene USB-Ausgabe (native USB, Core 2.0.17) | Der USB-Treiber des Cores parkt nach einer kurzen Lücke in der Verbindungserkennung Antworten, bis der PC den nächsten Befehl schickt, und kann bei vollem Puffer endlos warten. Die Brücke schreibt nur, was in den Puffer passt, stößt das Senden nach jeder Ausgabe neu an und prüft alle 50 ms, ob etwas hängt (`usb_kicks`, `usb_dropped` in `INFO`). |
 | Task-Watchdog (30 s) | Hängt die Hauptschleife, startet der ESP neu. Der Grund steht unter Gerät → „Letzter Neustart“. 30 s statt der üblichen 5 s, weil ein Handy, das mitten in einer Anfrage hängen bleibt, den Webserver bis zu ~10 s in einem Socket-Zugriff blockieren kann. |
 | Unterspannungs-Erkennung | Nach einem Brownout-Neustart läuft das WLAN mit reduzierter Sendeleistung (8,5 statt 15 dBm), damit der ESP hochkommt statt in einer Neustart-Schleife zu hängen. Gerät → „Stromversorgung“ zeigt die Anzahl. |
 | Heap-Wächter | Bei Speicherknappheit kontrollierter Neustart, wenn gerade nichts läuft |
@@ -295,7 +296,7 @@ einer Woche leer. Deshalb geht sie nach einer einstellbaren Ruhezeit in den **Ti
 
 **Jede erfolgreiche Messung wird auf der Brücke gespeichert.** Das gilt für das Handy, die Weboberfläche und `SCAN`. Liest die PC-Software über die Brücke, speichert sie selbst in ihrer Datenbank (`SCAN NOSTORE`).
 Gespeichert werden Zeitpunkt, optional Standort/Kunde und Kommentar (vor dem Auslesen eingeben), die dekodierten Werte
-und **alle Rohregister**. Der Speicher reicht für mehrere tausend Messungen (FAT-Partition, ca. 3 KB pro Messung).
+und **alle Rohregister**. Der Speicher reicht für mehrere tausend Messungen (FAT-Partition, ca. 3 KB pro Messung), beim SuperMini für ca. 25.
 Wird er knapp, werden zuerst die ältesten schon übernommenen Messungen gelöscht.
 
 **Übernehmen in die PC-Datenbank:**
@@ -385,7 +386,11 @@ Es gibt **eine** App: die Weboberfläche der Brücke. Sie läuft auf zwei Wegen 
 Auf beiden Wegen: Akku auslesen (alle 185 Werte, Ablauf), Verlauf der Brücke, WLAN einrichten, LED, Energiesparen, Passwort, Protokoll, Cloud.
 Nur das Firmware-Update und der Download des ganzen Protokolls gehen ausschließlich im WLAN.
 Einstellungen ändern geht wie bisher nur im Einrichtungs-WLAN oder nach einem kurzen Druck auf die BOOT-Taste. Ist ein Passwort gesetzt, fragt die App danach.
-Solange ein Handy per Bluetooth verbunden ist, geht die Brücke nicht in den Tiefschlaf.
+Jeder Befehl über Bluetooth zählt als Nutzung (die App fragt alle 3 s den Status ab), so geht die Brücke bei offener App nicht in den
+Tiefschlaf. Eine Verbindung ohne Befehle hält sie nicht wach – Windows lässt eine Bluetooth-Verbindung auch nach dem Schließen des
+Programms offen.
+Die Brücke bleibt auch während einer Verbindung sichtbar: Verbindet sich ein anderes Gerät, wird die ältere Verbindung getrennt
+(die neueste hat Vorrang). Sonst fände das Handy die Brücke nicht, solange ein PC die Verbindung noch hält.
 
 **Technik:**
 - Bluetooth LE mit Nordic-UART-Dienst (`6e400001-b5a3-f393-e0a9-e50e24dcca9e`, RX `…0002` schreiben, TX `…0003` Benachrichtigungen),
@@ -417,7 +422,8 @@ Details zur Datenbank stehen in [`supabase/README.md`](../supabase/README.md).
 ## Protokoll
 
 Die Brücke schreibt mit, was sie und der Akku tun. Die Einträge stehen unter **Gerät → Protokoll**, lassen sich dort als Datei herunterladen
-und sind über `LOG` bzw. `/api/log` auch für die PC-Software abrufbar.
+und sind über `LOG` bzw. `/api/log` auch für die PC-Software abrufbar. Nach einem Neustart zeigt `LOG` auch die letzten 50 Zeilen
+vor dem Neustart (z. B. „Neustart: Befehl RESTART“).
 
 ```
 B12 +3.1s SYS  Start: Firmware 1.10 (Build …), Grund: Watchdog, Unterspannungs-Neustarts: 0, Speicher 251 KB, …
@@ -447,8 +453,8 @@ und werden beim nächsten Start als „wiederhergestellt“ eingetragen (nicht b
 | `PING` | `OK M18BRIDGE 1.5` | Erkennung |
 | `RESET` | `OK ACK` / `ERR NOACK [xx]` | TX 300 ms Low, 300 ms High, Sync 0xAA |
 | `IDLE` / `HIGH` | `OK` | TX auf Low halten / UART aktiv |
-| `READ <addr> <len>` | `OK <Antwortrahmen hex>` | Register lesen (wie `M18.cmd`) |
-| `NOTE <addr> <byte>` | `OK <hex>` | Ein Zeichen der Notiz schreiben, **nur 0x23–0x36** |
+| `READ <addr> <len>` | `OK <Antwortrahmen hex>` | Register lesen (wie `M18.cmd`). Der Akku beendet seine Sitzung nach einer kurzen Pause – kommt der Befehl später als ~20 ms nach dem letzten, weckt die Brücke ihn vorher selbst neu (`RESET` vorher bleibt nötig) |
+| `NOTE <addr> <byte>` | `OK <hex>` | Ein Zeichen der Notiz schreiben, **nur 0x23–0x36** (weckt den Akku wie `READ`) |
 | `SCAN [NOSTORE]` | `OK {json}` | Komplett auslesen, dekodieren, im Verlauf speichern (mit `NOSTORE` nicht speichern – so liest die PC-Software) |
 | `TIME <unix>` | `OK <jetzt>` | Uhr stellen, falls nicht per NTP gestellt |
 | `HSTAT` | `OK {count, unsynced, free_kb, …}` | Speicherstand |

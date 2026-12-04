@@ -213,6 +213,9 @@ class Reader {
  public:
   // Progress of a running read() in percent (safe to poll from another task).
   int progressPercent() const { return progress_ * 100 / (2 * NUM_BLOCKS); }
+  // Call when a read-out is announced, before read() runs: otherwise the first progress report
+  // still shows the 100 % of the previous read-out.
+  void resetProgress() { progress_ = 0; }
 
   bool ok() const { return ok_; }
   // The read-out failed because nothing answered the wake-up (no battery on the contacts).

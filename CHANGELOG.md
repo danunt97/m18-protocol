@@ -1,5 +1,30 @@
 # Changelog
 
+## Unveröffentlicht – SuperMini: Speicher, USB und Bluetooth am echten Akku getestet
+- **Hardware-Test vom PC** (`esp32-bridge/test/hil_bridge.py`): prüft eine Brücke auf einem echten Akku über USB und Bluetooth LE –
+  Befehle, Fehlerfälle, Wecken und Register lesen, Auslesen mit Fortschritt, Verlauf, Web-API, gesperrte Einstellungen, Parallelbetrieb,
+  Neuverbinden, Neustart. Schreibt nichts in den Akku, ändert keine Einstellungen, löscht seine Messungen wieder.
+- **Behoben (SuperMini): Messungen wurden nie gespeichert.** FAT lässt sich auf der 192-KB-Partition nicht anlegen (mit 4-KB-Sektoren
+  zu wenige für `f_mkfs`), der Speicher meldete „keins“. Jetzt LittleFS auf derselben Partition (`ffat`, die Partitionstabelle bleibt).
+- **Behoben: Der Verlauf hielt nur eine Messung.** Er hält 256 KB frei – mehr als die ganze SuperMini-Partition, also löschte jede neue
+  Messung alle alten. SuperMini: 24 KB Reserve, Protokoll auf 10 Dateien (250 Zeilen) begrenzt → ca. 25 Messungen. Das Protokoll füllt
+  seine letzte Datei auf, statt für jede Warnung eine neue anzulegen (auf LittleFS belegt jede Datei 4 KB), und läuft bei vollem
+  Speicher nicht mehr im RAM über.
+- **Behoben: einzelne `READ`/`NOTE` vom PC liefen meist in `ERR TIMEOUT`.** Der Akku beendet seine Sitzung nach einer kurzen Pause; ein
+  Befehl, der einen USB-Rundweg später kommt, bekam keine Antwort. Die Brücke weckt den Akku dann selbst neu (und versucht es einmal
+  mehr). `m18_bridge.py` und Konsolenbefehle funktionieren damit wieder.
+- **Behoben: USB-Antworten kamen verspätet, abgeschnitten oder erst mit dem nächsten Befehl** (native USB, Core 2.0.17). Längere
+  Antworten verloren mit dem 256-Byte-Puffer Bytes in der Mitte (jetzt 16 KB). Der USB-Treiber parkte nach einer kurzen Lücke in seiner
+  Verbindungserkennung Antworten, bis der PC wieder etwas sendete, und hätte bei vollem Puffer endlos gewartet. Eigene Ausgabe: schreibt
+  nur, was passt, stößt das Senden nach jeder Ausgabe an, Sicherheitsnetz alle 50 ms (`usb_kicks`, `usb_dropped` in `INFO`).
+- **Bluetooth:** Die Brücke bleibt während einer Verbindung sichtbar, eine neue Verbindung trennt die ältere. Windows hält eine
+  Verbindung auch nach dem Schließen des Programms offen – bisher fand das Handy die Brücke dann nicht mehr. Eine Verbindung ohne
+  Befehle verhindert den Tiefschlaf nicht mehr (die App fragt alle 3 s ab und hält die Brücke so wach).
+- **Bluetooth:** Akku-Befehle während eines Auslesens bekommen sofort `ERR BUSY`, statt die Hauptschleife bis zu 25 s warten zu lassen
+  (Fortschritt, Webserver und USB standen so lange).
+- **Fortschritt** beginnt bei 0 % statt kurz beim Endstand des letzten Auslesens.
+- **`LOG` nach einem Neustart** zeigt auch die letzten 50 Zeilen davor, also warum neu gestartet wurde.
+
 ## 1.16 – OLED für zweifarbige Displays (gelb/blau)
 - Viele 0,96″-Displays sind zweifarbig: Zeilen 0–15 gelb, darunter blau, dazwischen ein kleiner Spalt. In 1.15 lagen die große Punktzahl,
   der Countdown-Ring und das Fehlersymbol quer über der Farbgrenze (Zahl halb gelb, halb blau). Jetzt steht oben im gelben Band nur die

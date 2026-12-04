@@ -33,10 +33,10 @@
 #include <Preferences.h>
 #include <Update.h>
 #include <FS.h>
-#include <FFat.h>
 #if !defined(BOARD_SUPERMINI)
-#include <LittleFS.h>                            // SuperMini: fixed partitions.csv with FAT, saves ~28 KB
+#include <FFat.h>                                // SuperMini: LittleFS only, see FsStorage
 #endif
+#include <LittleFS.h>
 #include <sys/time.h>
 #include <esp_system.h>
 #include <driver/uart.h>
@@ -167,13 +167,85 @@ void ev(const char* cat, int level, const char* fmt, ...) {
   evv(cat, level, fmt, ap);
   va_end(ap);
 }
+// ------------------------------------------------------------ console output (USB)
+// Native USB (HWCDC) of Arduino-ESP32 2.0.17 has two traps:
+//  - After a short gap in its start-of-frame check it takes the PC as gone. The next write then
+//    enables the TX interrupt, which fires at once on the still empty ring and switches itself off;
+//    the reply put into the ring right after stays there until the following write - i.e. until the
+//    PC sends its next command and gets the old reply (seen: a SCAN result 77 s late).
+//  - A write that does not fit into the ring waits forever while the PC does not read (the 0 ms
+//    timeout does not apply there): loop() would hang.
+// So the console writes only what fits, gives up when nothing drains for 100 ms, and re-arms the TX
+// interrupt after every write (usbKick); usbWatch() in loop() is the safety net.
+#if ARDUINO_USB_MODE && ARDUINO_USB_CDC_ON_BOOT
+#define HOST_HWCDC 1
+int usbFreeEmpty = 0;                            // free ring space with nothing waiting
+uint32_t usbKicks = 0;                           // safety-net kicks (INFO "usb_kicks")
+uint32_t usbDropped = 0;                         // bytes dropped because no PC read (INFO "usb_dropped")
+#if !defined(ESP_ARDUINO_VERSION_MAJOR) || ESP_ARDUINO_VERSION_MAJOR < 3
+#include "hal/usb_serial_jtag_ll.h"
+static void usbKick() {
+  usb_serial_jtag_ll_txfifo_flush();
+  usb_serial_jtag_ll_ena_intr_mask(USB_SERIAL_JTAG_INTR_SERIAL_IN_EMPTY);
+}
+#else
+static void usbKick() {}                         // core 3.x: reworked driver
+#endif
+#endif
+
+void hostWrite(Stream* s, const char* d, size_t n) {
+#ifdef HOST_HWCDC
+  if (s == &Serial) {
+    uint32_t last = millis();
+    while (n) {
+      size_t room = (size_t)Serial.availableForWrite();
+      if (room) {
+        size_t k = n < room ? n : room;
+        Serial.write((const uint8_t*)d, k);      // fits: never waits
+        d += k;
+        n -= k;
+        last = millis();
+      }
+      usbKick();
+      if (!n) break;
+      if (millis() - last > 100) { usbDropped += n; return; }   // nobody reads: drop the rest
+      delay(1);
+    }
+    return;
+  }
+#endif
+  s->write((const uint8_t*)d, n);
+}
+void hostPrint(Stream* s, const char* t) { hostWrite(s, t, strlen(t)); }
+void hostPrintln(Stream* s, const String& line) {
+  hostWrite(s, line.c_str(), line.length());
+  hostWrite(s, "\r\n", 2);
+}
+
+#ifdef HOST_HWCDC
+// Data waiting in the ring that does not drain: re-arm the TX interrupt (see above). Counted only
+// when the data moves after the kick (not while simply no PC has the port open).
+void usbWatch() {
+  static uint32_t at = 0;
+  static int lastFree = -1;
+  static bool kicked = false;
+  if (millis() - at < 50) return;
+  at = millis();
+  int fr = Serial.availableForWrite();
+  if (kicked && fr > lastFree) usbKicks++;
+  kicked = fr > 0 && fr < usbFreeEmpty && fr == lastFree;
+  if (kicked) usbKick();
+  lastFree = fr;
+}
+#endif
+
 void logc(const char* cat, int level, const char* fmt, ...) {
   char buf[256];
   va_list ap;
   va_start(ap, fmt);
   vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-  Serial.print(buf);
+  hostPrint(&Serial, buf);
 #if ARDUINO_USB_CDC_ON_BOOT
   Serial0.print(buf);
 #endif
@@ -269,12 +341,19 @@ m18::CommandProcessor proc(batLink, reader);
 // ---------------------------------------------------------------- storage
 // Measurement history lives in the FAT partition ("16M Flash (3MB APP/9.9MB FATFS)");
 // LittleFS is used if the board was flashed with a SPIFFS/LittleFS partition instead.
+// SuperMini: LittleFS on the 192 KB partition "ffat" of partitions/supermini-4mb.csv (the table
+// stays as it is, also for bridges updated over the web). FAT cannot work there: with the 4 KB
+// wear-levelling sectors of the Arduino core the volume has fewer than the 128 sectors f_mkfs
+// needs ("f_mkfs failed (14)"). FAT is not even tried - its wear levelling would write its state
+// sectors into the LittleFS volume.
 class FsStorage : public m18::Storage {
  public:
   const char* kind = "none";
   bool mount() {
+#if defined(BOARD_SUPERMINI)
+    if (LittleFS.begin(true, "/littlefs", 10, "ffat")) { fs_ = &LittleFS; kind = "LittleFS"; return true; }
+#else
     if (FFat.begin(true)) { fs_ = &FFat; fat_ = true; kind = "FAT"; return true; }
-#if !defined(BOARD_SUPERMINI)
     if (LittleFS.begin(true)) { fs_ = &LittleFS; fat_ = false; kind = "LittleFS"; return true; }
 #endif
     return false;
@@ -324,7 +403,7 @@ class FsStorage : public m18::Storage {
   uint64_t freeBytes() override {
     if (!fs_) return 0;
 #if defined(BOARD_SUPERMINI)
-    return (uint64_t)FFat.freeBytes();
+    return (uint64_t)(LittleFS.totalBytes() - LittleFS.usedBytes());
 #else
     return fat_ ? (uint64_t)FFat.freeBytes() : (uint64_t)(LittleFS.totalBytes() - LittleFS.usedBytes());
 #endif
@@ -332,7 +411,7 @@ class FsStorage : public m18::Storage {
   uint64_t totalBytes() override {
     if (!fs_) return 0;
 #if defined(BOARD_SUPERMINI)
-    return (uint64_t)FFat.totalBytes();
+    return (uint64_t)LittleFS.totalBytes();
 #else
     return fat_ ? (uint64_t)FFat.totalBytes() : (uint64_t)LittleFS.totalBytes();
 #endif
@@ -1103,6 +1182,10 @@ void updateInfo() {
               ",\"auto_ms\":" + String((unsigned long)autoLeftMs()) + ",\"scan_id\":\"" + scanId() + "\"";
 #if defined(PIN_OLED_SDA)
   infoExtra += String(",\"display\":\"") + (oledDrv.present ? "ssd1306" : "none") + "\"";
+#ifdef HOST_HWCDC
+  infoExtra += String(",\"usb_kicks\":") + String((unsigned long)usbKicks) + ",\"usb_dropped\":" +
+               String((unsigned long)usbDropped);
+#endif
 #endif
   uint32_t now = unixNow();
   if (now) {
@@ -1402,11 +1485,11 @@ String runCommandInner(const String& lineIn, bool physical) {
   }
   if (up == "RESTART") {
     if (!physical) return "ERR LOCKED";
-    Serial.println("OK restarting");
+    hostPrintln(&Serial, "OK restarting");
     restartNow((String("Befehl RESTART (") + cmdSource + ")").c_str());
     return "OK";
   }
-  updateInfo();
+  if (up == "INFO") updateInfo();               // only there: it costs time the battery does not wait (READ after RESET)
   bool battery = isBatteryCommand(up);
   if (battery && autoAt) {                      // the PC (or a script) takes over the battery line
     autoAt = 0;
@@ -1414,7 +1497,7 @@ String runCommandInner(const String& lineIn, bool physical) {
   }
   if (battery && !lockBattery(BUSY_WAIT_MS)) return "ERR BUSY (Akku wird gerade ausgelesen)";
   bool scan = up.startsWith("SCAN");
-  if (scan) { scanRunning = true; scanIsAuto = false; scanLoc = ""; scanComment = ""; }
+  if (scan) { reader.resetProgress(); scanRunning = true; scanIsAuto = false; scanLoc = ""; scanComment = ""; }
   std::string reply = proc.handle(line.c_str());
   if (scan) {
     String tagged = tagScan(String(proc.lastScanJson()), false);
@@ -1467,6 +1550,7 @@ bool startScan(bool isAuto = false) {
   scanRunning = true;
   scanIsAuto = isAuto;
   autoAt = 0;                                    // a read-out asked for now replaces the countdown
+  reader.resetProgress();                        // app, web page and OLED start at 0 %, not at the last 100 %
   noteActivity();
   if (xTaskCreatePinnedToCore(scanTask, "m18scan", 8192, nullptr, 1, nullptr, 1) != pdPASS) {
     scanRunning = false;
@@ -1493,6 +1577,13 @@ SemaphoreHandle_t bleMutex = nullptr;
 std::string bleRxBuf;                      // bytes written by the phone (Bluetooth task -> loop)
 volatile uint16_t bleMtu = 23;
 volatile int bleEvent = 0;                 // 1 connected, 2 disconnected (handled in loop)
+// The newest connection wins: the bridge keeps advertising while connected and drops the older link
+// when another device connects. Windows keeps a link open after the app closed it (even after the
+// program ended) - without this the phone would not find the bridge until the PC lets go.
+static const uint16_t BLE_NO_CONN = 0xFFFF;
+volatile uint16_t bleConnId = BLE_NO_CONN;     // current connection
+volatile uint16_t bleKickId = BLE_NO_CONN;     // older connection to drop (in loop)
+volatile bool bleParamCb = false;              // the core calls the variants with parameters
 char blePeer[20] = "";
 m18::BleLineIn bleIn(700);
 std::string bleOut;                        // reply bytes still to notify
@@ -1504,13 +1595,27 @@ class BleServerCb : public BLEServerCallbacks {
   // no "override": the parameter variants differ between Arduino-ESP32 2.x and 3.x
   void onConnect(BLEServer*) { bleConnected = true; bleEvent = 1; }
   void onConnect(BLEServer*, esp_ble_gatts_cb_param_t* p) {
+    bleParamCb = true;
     const uint8_t* a = p->connect.remote_bda;
     snprintf(blePeer, sizeof(blePeer), "%02X:%02X:%02X:%02X:%02X:%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
+    if (bleConnId != BLE_NO_CONN && bleConnId != p->connect.conn_id) bleKickId = bleConnId;
+    bleConnId = p->connect.conn_id;
+    bleMtu = 23;                             // until this phone agrees on a bigger one
     bleConnected = true;
     bleEvent = 1;
   }
-  void onDisconnect(BLEServer*) { bleConnected = false; bleEvent = 2; }
-  void onMtuChanged(BLEServer*, esp_ble_gatts_cb_param_t* p) { bleMtu = p->mtu.mtu; }
+  void onDisconnect(BLEServer*) {
+    if (!bleParamCb) { bleConnected = false; bleEvent = 2; }   // core without the variant below
+  }
+  void onDisconnect(BLEServer*, esp_ble_gatts_cb_param_t* p) {
+    if (p->disconnect.conn_id != bleConnId) return;           // the older link we dropped
+    bleConnId = BLE_NO_CONN;
+    bleConnected = false;
+    bleEvent = 2;
+  }
+  void onMtuChanged(BLEServer*, esp_ble_gatts_cb_param_t* p) {
+    if (!bleParamCb || p->mtu.conn_id == bleConnId) bleMtu = p->mtu.mtu;
+  }
 };
 
 class BleRxCb : public BLECharacteristicCallbacks {
@@ -1592,6 +1697,12 @@ void bleHandle(const m18::BleLine& in) {
     bleProgAt = 0;
     return;
   }
+  // A read-out is running: answer at once instead of waiting up to BUSY_WAIT_MS for the line inside
+  // loop() - that would stop the progress lines, the web server and USB for the whole read-out.
+  if ((scanRunning || bleScanPending) && isBatteryCommand(up)) {
+    bleReply("ERR BUSY (Akku wird gerade ausgelesen)");
+    return;
+  }
   cmdSource = String("BLE ") + blePeer;
   bleReply(runCommand(line, unlocked()));   // settings only after a BOOT press, like over Wi-Fi
 }
@@ -1604,7 +1715,17 @@ void bleLoop() {
     if (evt == 1) {
       ev("BLE", 0, "Handy verbunden (%s)", blePeer);
       bleAuthed = false;
+      bleOut.clear();                        // nothing of an older connection goes to this one
+      bleIn.clear();
       noteActivity();
+      uint16_t kick = bleKickId;
+      if (kick != BLE_NO_CONN) {
+        bleKickId = BLE_NO_CONN;
+        bleServer->disconnect(kick);
+        ev("BLE", 0, "Ältere Bluetooth-Verbindung getrennt (die neue hat Vorrang)");
+      }
+      delay(20);
+      BLEDevice::startAdvertising();         // stays visible: a new connection replaces this one
     } else {
       ev("BLE", 0, "Handy getrennt (%s)", blePeer);
       bleOut.clear();
@@ -2014,8 +2135,8 @@ struct LineInput {
       char ch = (char)s->read();
       noteActivity();
       if (ch == '\n' || ch == '\r') {
-        if (overflow) s->println("ERR TOOLONG");
-        else if (buf.length()) { cmdSource = "PC USB"; s->println(runCommand(buf, true)); }   // USB = physical access
+        if (overflow) hostPrintln(s, "ERR TOOLONG");
+        else if (buf.length()) { cmdSource = "PC USB"; hostPrintln(s, runCommand(buf, true)); }   // USB = physical access
         buf = "";
         overflow = false;
       } else if (buf.length() < 120) {
@@ -2060,6 +2181,11 @@ void setup() {
   bootId = (uint32_t)random(1, 0x7FFFFFFF);   // hardware RNG (Arduino random() uses esp_random)
   bridgeLoopTask = xTaskGetCurrentTaskHandle();
 
+#if ARDUINO_USB_MODE
+  // Native USB (HWCDC) never waits (timeout 0 below): with the default 256-byte buffer longer
+  // replies (LOG, INFO, SCAN) lose bytes in the middle. A whole reply fits in 16 KB (PSRAM).
+  Serial.setTxBufferSize(16384);
+#endif
   Serial.begin(HOST_BAUD);
 #if ARDUINO_USB_CDC_ON_BOOT
   Serial0.begin(HOST_BAUD);
@@ -2067,12 +2193,21 @@ void setup() {
   Serial.setTxTimeoutMs(0);                     // never block when no PC listens on native USB
 #endif
 #endif
+#ifdef HOST_HWCDC
+  usbFreeEmpty = Serial.availableForWrite();    // before anything is printed
+#endif
   proc.setClock(unixNow);
   proc.setTimeSetter(setClockFromPc);
   proc.setMetaProvider(recordMeta);
   history.setLock(histLock, histUnlock);
   bool fsOk = storage.mount();
-  prefs.begin("m18", false);                    // boot counter: "B12" in every log line
+#if defined(BOARD_SUPERMINI)
+  // 192 KB LittleFS (every file a 4 KB block): the log gets 10 chunks = the 250 lines of the RAM ring,
+  // the history the rest (~25 read-outs) - the default 256 KB reserve would leave room for one only.
+  evlog.maxChunks = 10;
+  history.minFreeBytes = 24 * 1024;
+#endif
+  prefs.begin("m18", false);                   // boot counter: "B12" in every log line
   uint32_t bootNo = prefs.getUInt("bootno", 0) + 1;
   prefs.putUInt("bootno", bootNo);
   prefs.end();
@@ -2150,6 +2285,9 @@ void loop() {
   discoveryLoop();
   bleLoop();
   usbIn.poll();
+#ifdef HOST_HWCDC
+  usbWatch();
+#endif
 #if ARDUINO_USB_CDC_ON_BOOT
   uartIn.poll();
 #endif
@@ -2200,7 +2338,9 @@ void loop() {
 
   // Energy saving: nobody used the bridge for sleepMin minutes -> deep sleep.
   if (apActive && WiFi.softAPgetStationNum() > 0) noteActivity();   // phone on the setup AP
-  if (sleepMin && !scanRunning && !otaRunning && !bleConnected && wstate != WState::CONNECTING && !held &&
+  // A Bluetooth connection alone does not keep it awake: every line counts as use (the app asks for
+  // the status every 3 s), and Windows keeps a link open without any traffic after the program closed it.
+  if (sleepMin && !scanRunning && !otaRunning && wstate != WState::CONNECTING && !held &&
       millis() - lastUserActivity > sleepMin * 60000UL) {
     bool idleLine = false;
     if (xSemaphoreTake(batMutex, 0) == pdTRUE) { idleLine = batLink.isIdle(); xSemaphoreGive(batMutex); }
