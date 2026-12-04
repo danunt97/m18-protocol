@@ -8,3 +8,5 @@ data/
 sim_bridge
 build/
 .DS_Store
+.pio/
+hardware/platine*
