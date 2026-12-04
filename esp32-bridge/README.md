@@ -46,7 +46,7 @@ Die Logik bleibt gleich, nur Pins und Speicher sind anders:
 | Status-LED | WS2812 an GPIO48/38 | WS2812 an GPIO48 **und** RGB-LED der Platine: rot GPIO13, grün GPIO11, blau GPIO12 (Pinfolge der Lumetheus-LED, gleiche Farben wie die WS2812, 4× heller angesteuert). Beim Einschalten kurz rot, grün, blau |
 | Laden (vorbereitet) | – | CHG_EN an GPIO5, bleibt Low |
 | Flash / PSRAM | 16 MB / 8 MB Octal | 4 MB / 2 MB Quad |
-| Partitionen | 3 MB App, 9,9 MB FAT | 2 × 1,875 MB App, 192 KB LittleFS (ca. 25 Messungen + 250 Protokollzeilen, die Cloud speichert den Rest), [`partitions/supermini-4mb.csv`](partitions/supermini-4mb.csv). FAT geht auf 192 KB nicht (zu wenige 4-KB-Sektoren), die Partition heißt aber weiter `ffat` |
+| Partitionen | 3 MB App, 9,9 MB FAT | 2 × 1,875 MB App, 192 KB LittleFS (ca. 15–25 Messungen + 250 Protokollzeilen, die Cloud speichert den Rest), [`partitions/supermini-4mb.csv`](partitions/supermini-4mb.csv). FAT geht auf 192 KB nicht (zu wenige 4-KB-Sektoren), die Partition heißt aber weiter `ffat` |
 | Display (optional) | – | 0,96″-OLED SSD1306 an J1: SDA GPIO8, SCL GPIO9 (4,7-kΩ-Pull-ups auf der Platine), siehe [OLED-Anzeige](#oled-anzeige-eigene-platine) |
 
 Im Web-Flasher gibt es dafür einen eigenen Knopf. Die Update-Datei für die Weboberfläche heißt `m18-bruecke-supermini-update.bin`.
@@ -296,7 +296,7 @@ einer Woche leer. Deshalb geht sie nach einer einstellbaren Ruhezeit in den **Ti
 
 **Jede erfolgreiche Messung wird auf der Brücke gespeichert.** Das gilt für das Handy, die Weboberfläche und `SCAN`. Liest die PC-Software über die Brücke, speichert sie selbst in ihrer Datenbank (`SCAN NOSTORE`).
 Gespeichert werden Zeitpunkt, optional Standort/Kunde und Kommentar (vor dem Auslesen eingeben), die dekodierten Werte
-und **alle Rohregister**. Der Speicher reicht für mehrere tausend Messungen (FAT-Partition, ca. 3 KB pro Messung), beim SuperMini für ca. 25.
+und **alle Rohregister**. Der Speicher reicht für mehrere tausend Messungen (FAT-Partition, ca. 3 KB pro Messung), beim SuperMini für ca. 15–25 (eine Messung belegt je nach Akku 4 oder 8 KB).
 Wird er knapp, werden zuerst die ältesten schon übernommenen Messungen gelöscht.
 
 **Übernehmen in die PC-Datenbank:**

@@ -1182,10 +1182,10 @@ void updateInfo() {
               ",\"auto_ms\":" + String((unsigned long)autoLeftMs()) + ",\"scan_id\":\"" + scanId() + "\"";
 #if defined(PIN_OLED_SDA)
   infoExtra += String(",\"display\":\"") + (oledDrv.present ? "ssd1306" : "none") + "\"";
+#endif
 #ifdef HOST_HWCDC
   infoExtra += String(",\"usb_kicks\":") + String((unsigned long)usbKicks) + ",\"usb_dropped\":" +
                String((unsigned long)usbDropped);
-#endif
 #endif
   uint32_t now = unixNow();
   if (now) {
@@ -2203,7 +2203,7 @@ void setup() {
   bool fsOk = storage.mount();
 #if defined(BOARD_SUPERMINI)
   // 192 KB LittleFS (every file a 4 KB block): the log gets 10 chunks = the 250 lines of the RAM ring,
-  // the history the rest (~25 read-outs) - the default 256 KB reserve would leave room for one only.
+  // the history the rest (15-25 read-outs of 4-8 KB) - the default 256 KB reserve would leave room for one only.
   evlog.maxChunks = 10;
   history.minFreeBytes = 24 * 1024;
 #endif

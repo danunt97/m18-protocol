@@ -1,13 +1,13 @@
 # Changelog
 
-## Unveröffentlicht – SuperMini: Speicher, USB und Bluetooth am echten Akku getestet
+## 1.17 – SuperMini: Speicher, USB und Bluetooth am echten Akku getestet
 - **Hardware-Test vom PC** (`esp32-bridge/test/hil_bridge.py`): prüft eine Brücke auf einem echten Akku über USB und Bluetooth LE –
   Befehle, Fehlerfälle, Wecken und Register lesen, Auslesen mit Fortschritt, Verlauf, Web-API, gesperrte Einstellungen, Parallelbetrieb,
   Neuverbinden, Neustart. Schreibt nichts in den Akku, ändert keine Einstellungen, löscht seine Messungen wieder.
 - **Behoben (SuperMini): Messungen wurden nie gespeichert.** FAT lässt sich auf der 192-KB-Partition nicht anlegen (mit 4-KB-Sektoren
   zu wenige für `f_mkfs`), der Speicher meldete „keins“. Jetzt LittleFS auf derselben Partition (`ffat`, die Partitionstabelle bleibt).
 - **Behoben: Der Verlauf hielt nur eine Messung.** Er hält 256 KB frei – mehr als die ganze SuperMini-Partition, also löschte jede neue
-  Messung alle alten. SuperMini: 24 KB Reserve, Protokoll auf 10 Dateien (250 Zeilen) begrenzt → ca. 25 Messungen. Das Protokoll füllt
+  Messung alle alten. SuperMini: 24 KB Reserve, Protokoll auf 10 Dateien (250 Zeilen) begrenzt → ca. 15–25 Messungen (je nach Akku 1 oder 2 Blöcke à 4 KB). Das Protokoll füllt
   seine letzte Datei auf, statt für jede Warnung eine neue anzulegen (auf LittleFS belegt jede Datei 4 KB), und läuft bei vollem
   Speicher nicht mehr im RAM über.
 - **Behoben: einzelne `READ`/`NOTE` vom PC liefen meist in `ERR TIMEOUT`.** Der Akku beendet seine Sitzung nach einer kurzen Pause; ein
