@@ -541,9 +541,15 @@ void powerCheck() {
 }
 
 // Every Wi-Fi mode change goes through here so the transmit power is applied to the running driver.
+// Modem sleep stays on: Wi-Fi and Bluetooth share the radio, and with BLE running ESP-IDF abort()s the next
+// scan or station start under WIFI_PS_NONE ("Should enable WiFi modem sleep when both WiFi and Bluetooth
+// are enabled") - the web page's network list rebooted the bridge, a saved Wi-Fi could on every reconnect.
 void wifiMode(wifi_mode_t m) {
   WiFi.mode(m);
-  if (m != WIFI_OFF) WiFi.setTxPower(lowTxPower ? TX_POWER_LOW : TX_POWER_NORMAL);
+  if (m != WIFI_OFF) {
+    WiFi.setTxPower(lowTxPower ? TX_POWER_LOW : TX_POWER_NORMAL);
+    WiFi.setSleep(WIFI_PS_MIN_MODEM);
+  }
 }
 
 // Task watchdog for loop(): longer timeout than the core's 5 s (see LOOP_WDT_S).
@@ -1058,7 +1064,6 @@ void startAP() {
   if (apActive) return;
   wifiMode(savedSsid.length() ? WIFI_AP_STA : WIFI_AP);
   WiFi.softAP(apName.c_str(), apPassword().c_str());
-  WiFi.setSleep(false);
   apActive = true;
   dns.setErrorReplyCode(DNSReplyCode::NoError);
   dns.start(53, "*", WiFi.softAPIP());   // captive portal: every name -> us
@@ -1075,7 +1080,6 @@ void stopAP() {
   if (dnsActive) { dns.stop(); dnsActive = false; }
   WiFi.softAPdisconnect(true);
   wifiMode(WIFI_STA);
-  WiFi.setSleep(false);
   apActive = false;
   apCloseAt = 0;
   ev("WLAN", 0, "Einrichtungs-WLAN geschlossen");
@@ -1083,7 +1087,6 @@ void stopAP() {
 
 void beginConnect(const String& ssid, const String& pass) {
   wifiMode(apActive ? WIFI_AP_STA : WIFI_STA);
-  WiFi.setSleep(false);                // no modem sleep: reliable web server + discovery
   WiFi.setHostname(hostName.c_str());
   WiFi.begin(ssid.c_str(), pass.c_str());
   ev("WLAN", 0, "Verbinde mit \"%s\"%s", ssid.c_str(), portalConnect ? " (über die Einrichtungsseite)" : "");

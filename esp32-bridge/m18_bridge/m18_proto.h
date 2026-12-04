@@ -20,7 +20,7 @@
 #include <string.h>
 #include <ctype.h>
 
-#define M18BRIDGE_VERSION "1.17"
+#define M18BRIDGE_VERSION "1.18"
 
 namespace m18 {
 

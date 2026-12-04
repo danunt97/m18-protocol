@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.18 – Kein Absturz mehr bei der WLAN-Suche
+- **Behoben: Die Brücke startete neu, sobald sie nach WLANs suchte** (Netzliste auf der Einrichtungsseite). WLAN und Bluetooth
+  teilen sich die Funkeinheit; läuft Bluetooth, verlangt ESP-IDF den Modem-Sleep des WLAN und bricht sonst hart ab
+  („Should enable WiFi modem sleep when both WiFi and Bluetooth are enabled“). Die Firmware schaltete ihn seit Version 1.0 ab –
+  seit Bluetooth (1.11) führte das zum Absturz. Mit gespeichertem WLAN konnte es auch beim Neuverbinden passieren.
+  Der Modem-Sleep bleibt jetzt an. Am echten Akku geprüft: Netzsuche ohne Neustart, Hardware-Test über USB 16/16.
+
 ## 1.17 – SuperMini: Speicher, USB und Bluetooth am echten Akku getestet
 - **Hardware-Test vom PC** (`esp32-bridge/test/hil_bridge.py`): prüft eine Brücke auf einem echten Akku über USB und Bluetooth LE –
   Befehle, Fehlerfälle, Wecken und Register lesen, Auslesen mit Fortschritt, Verlauf, Web-API, gesperrte Einstellungen, Parallelbetrieb,
